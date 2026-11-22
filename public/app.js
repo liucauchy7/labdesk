@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.8";
+const APP_VERSION = "1.4.12";
 
 const state = {
   route: "overview",
@@ -17,6 +17,8 @@ const state = {
   photoThumbRequests: new Map(),
   literatureLoaded: false,
   literatureRequest: null,
+  litDetails: {},
+  litOpen: new Set(),
   literatureFailed: false,
   collabTab: "literature",
   systemFilter: "all",
@@ -1106,33 +1108,42 @@ function stepMarkup(step) {
 }
 
 function literatureCard(item) {
+  const detail = (state.litDetails && state.litDetails[item.id]) || null;
+  const full = detail ? Object.assign({}, item, detail) : item;
   const isEnglish = typeof LABDESK_LANG !== "undefined" && LABDESK_LANG === "en";
-  const english = (isEnglish && item.en) ? item.en : null;
-  const chinese = (!isEnglish && item.zh) ? item.zh : null;
+  const english = (isEnglish && full.en) ? full.en : null;
+  const chinese = (!isEnglish && full.zh) ? full.zh : null;
   const steps = english
     ? literatureSteps({ fabrication: JSON.stringify(english.fabrication || []) })
     : chinese
       ? literatureSteps({ fabrication: JSON.stringify(chinese.fabrication || []) })
-      : literatureSteps(item);
-  const tags = litMethods(item);
-  const authors = litAuthors(item);
-  const study = english?.study_object || item.study_object;
-  const title = english?.title || item.title;
-  const summary = english?.summary || item.summary;
-  const meta = [item.journal, item.year, study].filter(Boolean).join(" · ");
-  const open = state.litExpandAll ? " open" : "";
+      : literatureSteps(full);
+  const tags = litMethods(full);
+  const authors = litAuthors(full);
+  const study = english?.study_object || full.study_object;
+  const title = english?.title || full.title;
+  const summary = english?.summary || full.summary;
+  const meta = [full.journal, full.year, study].filter(Boolean).join(" · ");
+  const wantFab = !steps.length && item.hasFabrication && !detail;
+  const wantSummary = !summary && !detail && (isEnglish ? item.hasEnglishSummary : item.hasSummary);
+  const open = (state.litExpandAll || (state.litOpen && state.litOpen.has(item.id))) ? " open" : "";
+  const fabBlock = steps.length
+    ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}器件制备流程（${steps.length} 步）</summary><ol class="lit-step-list">${steps.map((step) => `<li>${stepMarkup(step)}</li>`).join("")}</ol></details>`
+    : wantFab
+      ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}器件制备流程</summary><p class="lit-detail-text is-empty">展开后加载…</p></details>`
+      : "";
   return `<article class="section-card lit-card" data-literature-id="${escapeHtml(item.id)}">
     <div class="lit-head"><span class="system-badge">${escapeHtml(systemName(item.system))}</span><span class="lit-date">${formatDate(item.updatedAt || item.createdAt)}</span></div>
     <h3>${escapeHtml(title)}</h3>
     ${meta ? `<p class="lit-meta">${escapeHtml(meta)}</p>` : ""}
     ${item.first_author || authors.length ? `<p class="lit-authors">${item.first_author ? `一作 ${escapeHtml(item.first_author)}` : ""}${item.first_author && authors.length ? " · " : ""}${authors.length ? `通讯 ${authors.map(litAuthorLink).join("、")}` : ""}</p>` : ""}
     ${tags.length ? `<div class="lit-tags">${tags.map(litTagButton).join("")}</div>` : ""}
-    <details class="lit-details"${open}><summary>${icon("book")}分析结论</summary>${summary ? `<p class="lit-detail-text">${escapeHtml(summary)}</p>` : `<p class="lit-detail-text is-empty">还没有写分析结论</p>`}</details>
-    ${steps.length ? `<details class="lit-details"${open}><summary>${icon("tool")}器件制备流程（${steps.length} 步）</summary><ol class="lit-step-list">${steps.map((step) => `<li>${stepMarkup(step)}</li>`).join("")}</ol></details>` : ""}
+    <details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("book")}分析结论</summary>${summary ? `<p class="lit-detail-text">${escapeHtml(summary)}</p>` : wantSummary ? `<p class="lit-detail-text is-empty">展开后加载…</p>` : `<p class="lit-detail-text is-empty">还没有写分析结论</p>`}</details>
+    ${fabBlock}
     <div class="lit-foot">
       ${item.link ? `<a class="file-chip" href="${escapeHtml(item.link)}" target="_blank" rel="noreferrer">${icon("external")}原文链接</a>` : `<span class="file-chip is-muted">${icon("file")}未附链接</span>`}
       <span class="lit-person">${escapeHtml(item.person || "组内共享")}</span>
-      ${(typeof LABDESK_LANG !== "undefined" && LABDESK_LANG === "en" && !item.en) ? `<button class="subtle-link" data-translate-lit="${escapeHtml(item.id)}">翻译为英文</button>` : ""}
+      ${(typeof LABDESK_LANG !== "undefined" && LABDESK_LANG === "en" && !item.hasEnglishSummary) ? `<button class="subtle-link" data-translate-lit="${escapeHtml(item.id)}">翻译为英文</button>` : ""}
       <button class="subtle-link" data-action="edit-literature" data-id="${escapeHtml(item.id)}">${icon("check")}编辑</button>
       <button class="subtle-link danger" data-action="delete-literature" data-id="${escapeHtml(item.id)}">删除</button>
     </div>
@@ -1266,7 +1277,8 @@ function ensureLiterature(force = false) {
   if (state.literatureLoaded && !force) return Promise.resolve();
   if (state.literatureRequest) return state.literatureRequest;
   state.literatureFailed = false;
-  state.literatureRequest = api("/api/literature")
+  if (force) state.litDetails = {};
+  state.literatureRequest = api(force ? `/api/literature?_=${Date.now()}` : "/api/literature")
     .then((response) => response.json())
     .then((payload) => {
       if (!state.data) return;
@@ -1276,6 +1288,27 @@ function ensureLiterature(force = false) {
     .catch((problem) => { state.literatureFailed = true; throw problem; })
     .finally(() => { state.literatureRequest = null; });
   return state.literatureRequest;
+}
+
+let litRenderTimer = 0;
+
+function scheduleLitRender() {
+  if (litRenderTimer) return;
+  litRenderTimer = window.setTimeout(() => {
+    litRenderTimer = 0;
+    if (state.route === "collab" && state.token) render();
+  }, 150);
+}
+
+async function ensureLitDetail(id) {
+  if (!id || state.litDetails[id]) return state.litDetails[id] || null;
+  const response = await api(`/api/literature/${encodeURIComponent(id)}`);
+  const payload = await response.json();
+  if (payload && payload.item) {
+    state.litDetails[id] = payload.item;
+    scheduleLitRender();
+  }
+  return state.litDetails[id] || null;
 }
 
 async function refreshAfterLiteratureChange() {
@@ -3073,6 +3106,14 @@ document.addEventListener("toggle", (event) => {
   if (target && target.classList && target.classList.contains("lit-summary")) {
     state.litStatsOpen = target.open;
   }
+  if (target && target.dataset && target.dataset.litOpen) {
+    const id = target.dataset.litOpen;
+    if (!target.open || !id) return;
+    state.litOpen.add(id);
+    if (!state.litDetails[id]) {
+      ensureLitDetail(id).catch(() => showToast("详情加载失败，请稍后重试。"));
+    }
+  }
 }, true);
 
 let litSearchTimer = 0;
@@ -3184,6 +3225,9 @@ if (!isFilePreview) {
     });
   }
   window.setTimeout(checkForUpdate, 1200);
+  window.setTimeout(() => {
+    if (state.token && !state.literatureLoaded) ensureLiterature().catch(() => {});
+  }, 2500);
   window.setInterval(checkForUpdate, 60 * 1000);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) checkForUpdate();

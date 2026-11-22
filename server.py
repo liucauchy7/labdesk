@@ -1040,7 +1040,35 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/literature":
             with LOCK:
                 db = read_db()
-            self.send_json(200, {"literature": db.get("literature", [])})
+            items = []
+            for entry in db.get("literature", []):
+                english = entry.get("en") if isinstance(entry.get("en"), dict) else None
+                chinese = entry.get("zh") if isinstance(entry.get("zh"), dict) else None
+                trimmed = {key: value for key, value in entry.items() if key not in ("fabrication", "en", "summary")}
+                if english:
+                    trimmed["en"] = {"title": english.get("title", ""), "study_object": english.get("study_object", "")}
+                trimmed["hasFabrication"] = bool(
+                    entry.get("fabrication")
+                    or (english and english.get("fabrication"))
+                    or (chinese and chinese.get("fabrication"))
+                )
+                trimmed["hasEnglishSummary"] = bool(english and english.get("summary"))
+                trimmed["hasSummary"] = bool(entry.get("summary") or (chinese and chinese.get("summary")))
+                items.append(trimmed)
+            self.send_json(200, {"literature": items}, {"Cache-Control": "private, max-age=120"})
+            return
+        if path.startswith("/api/literature/"):
+            item_id = unquote(path[len("/api/literature/"):])
+            if not re.fullmatch(r"[A-Za-z0-9_-]{6,64}", item_id):
+                self.send_error(404)
+                return
+            with LOCK:
+                db = read_db()
+            entry = next((item for item in db.get("literature", []) if item.get("id") == item_id), None)
+            if entry is None:
+                self.send_error(404)
+                return
+            self.send_json(200, {"item": entry}, {"Cache-Control": "private, max-age=120"})
             return
         if path.startswith("/api/library/file/"):
             item_id = path.rsplit("/", 1)[-1]
