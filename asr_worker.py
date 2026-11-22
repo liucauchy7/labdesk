@@ -37,6 +37,48 @@ DEFAULT_PROMPT = (
     "工艺包括钙钛矿量子点旋涂、乙酸乙酯反溶剂和退火。"
 )
 
+# Conservative repair for recurring Mandarin mishearings of lab jargon.
+# Keep pairs long and unambiguous: short fragments like 一朵 could be real words.
+SPEECH_FIXES = (
+    ("盖太矿", "钙钛矿"),
+    ("盖钛矿", "钙钛矿"),
+    ("吸签体系", "锡铅体系"),
+    ("吸浅体系", "锡铅体系"),
+    ("吸铅体系", "锡铅体系"),
+    ("分子臂", "分子B"),
+    ("分子币", "分子B"),
+    ("分子地", "分子B"),
+    ("亮紫点", "量子点"),
+    ("亮子点", "量子点"),
+    ("翻容计", "反溶剂"),
+    ("反容剂", "反溶剂"),
+    ("反容积", "反溶剂"),
+    ("一豆玻璃", "ITO玻璃"),
+    ("一朵玻璃", "ITO玻璃"),
+    ("一豆玻", "ITO玻璃"),
+    ("1D玻璃", "ITO玻璃"),
+    ("ido玻璃", "ITO玻璃"),
+    ("IgO玻璃", "ITO玻璃"),
+    ("IGO玻璃", "ITO玻璃"),
+    ("氧化阴吸玻璃", "氧化铟锡玻璃"),
+    ("氧化阴吸", "氧化铟锡"),
+    ("氧化阴烯", "氧化铟锡"),
+    ("线途转速", "旋涂转速"),
+    ("旋途转速", "旋涂转速"),
+    ("玄图转速", "旋涂转速"),
+    ("玄土", "旋涂"),
+    ("以酸移植", "乙酸乙酯"),
+    ("乙酸移植", "乙酸乙酯"),
+    ("氧化C", "氧化锡"),
+)
+
+
+def repair_terms(text):
+    for wrong, right in SPEECH_FIXES:
+        text = text.replace(wrong, right)
+    return text
+
+
 
 def recognize(path, model, prompt):
     try:
@@ -54,7 +96,7 @@ def recognize(path, model, prompt):
             condition_on_previous_text=False,
             initial_prompt=prompt or None,
         )
-        return {"text": " ".join(str(result.get("text", "")).split())[:2000]}
+        return {"text": repair_terms(" ".join(str(result.get("text", "")).split())[:2000])}
     except Exception as exc:
         # Don't emit any audio, transcript, or request path in errors.
         return {"error": type(exc).__name__}

@@ -567,12 +567,19 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px
 .measure-note { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 5px; color: #50605a; background: #fbfcfb; font-size: 11px; }
 .measure-note .icon { width: 15px; height: 15px; color: var(--green); }
 .dictation-row { display: flex; align-items: center; gap: 9px; margin-top: 7px; flex-wrap: wrap; }
+.condition-chips { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 5px; background: #fbfcfb; }
+.condition-chip-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.condition-chip-label { min-width: 30px; color: var(--faint); font-size: 11px; font-weight: 600; }
+.condition-chip { min-height: 28px; padding: 3px 9px; border: 1px solid #d7e2dc; border-radius: 4px; color: #37514a; background: #fff; font-size: 12px; cursor: pointer; }
+.condition-chip:hover { border-color: #b9cbc2; background: #f4f8f5; }
+.condition-chip:active { background: #eaf1ec; }
 #dictate-button.is-recording { border-color: #e0a794; color: #a4543f; background: #fdf3ef; }
 @media (max-width: 720px) {
   .duty-hero { flex-wrap: wrap; align-items: flex-start; }
   .duty-actions { width: 100%; }
   .lit-grid { grid-template-columns: minmax(0, 1fr); }
   .topic-row { grid-template-columns: minmax(0, 32%) 1fr 38px 22px; }
+  .condition-chip { min-height: 34px; padding: 6px 11px; font-size: 13px; }
 }
 
 .empty-state .button { margin-top: 12px; }

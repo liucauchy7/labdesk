@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.12";
+const APP_VERSION = "1.4.13";
 
 const state = {
   route: "overview",
@@ -1722,12 +1722,40 @@ function renderMeasure() {
 `;
 }
 
+const CONDITION_CHIPS = [
+  ["体系", ["锡铅体系", "纯铅", "钙钛矿", "量子点"]],
+  ["基底", ["ITO 玻璃", "石英玻璃", "硅片"]],
+  ["工艺", ["反溶剂", "旋涂", "退火", "电子传输层", "界面钝化"]],
+  ["记录", ["添加剂", "第 批第 片", "异常"]],
+];
+
+function conditionChipRows() {
+  return CONDITION_CHIPS.map(([group, items]) => `<div class="condition-chip-row"><span class="condition-chip-label">${escapeHtml(group)}</span>${items.map((item) => `<button type="button" class="condition-chip" data-insert="${escapeHtml(item)}">${escapeHtml(item)}</button>`).join("")}</div>`).join("");
+}
+
+function insertConditionText(field, text) {
+  if (!field || !text) return;
+  const start = field.selectionStart ?? field.value.length;
+  const end = field.selectionEnd ?? start;
+  const before = field.value.slice(0, start);
+  const after = field.value.slice(end);
+  const separator = before && !/[，。、；,;：:\s]$/.test(before) ? "，" : "";
+  const inserted = separator + text;
+  field.value = before + inserted + after;
+  const caret = before.length + inserted.length;
+  field.focus();
+  if (field.setSelectionRange) field.setSelectionRange(caret, caret);
+}
+
 function measureDialog() {
   const person = localStorage.getItem("labdesk.personName") || "";
   const content = `<form class="form-grid" id="measure-form">
     <div class="field"><label for="measure-system">材料方向</label><select id="measure-system" required>${systemOptions("sn-pb")}</select></div>
     <div class="field"><label for="measure-person">记录人</label><input id="measure-person" maxlength="100" value="${escapeHtml(person)}" required placeholder="填写姓名"></div>
-    <div class="field"><label for="measure-conditions">本次测试条件 <span aria-hidden="true">*</span></label><textarea id="measure-conditions" maxlength="1200" rows="4" placeholder="例如：锡铅体系，加入分子 B，退火 160 度 15 分钟，测的是第 3 批第 2 片" required></textarea><div class="dictation-row"><button class="button button-secondary button-compact" id="dictate-button" type="button">${icon("mic")}语音输入</button><span class="field-help">点一下开始说话，说完再点一次结束；录音在 Mac Mini 上转成文字填进上面的框，可边说边改。</span></div></div>
+    <div class="field"><label for="measure-conditions">本次测试条件 <span aria-hidden="true">*</span></label>
+      <div class="condition-chips" id="condition-chips" role="group" aria-label="常用词条">${conditionChipRows()}</div>
+      <textarea id="measure-conditions" maxlength="1200" rows="4" placeholder="例如：锡铅体系，加入分子 B，退火 160 度 15 分钟，测的是第 3 批第 2 片" required></textarea>
+      <div class="dictation-row"><button class="button button-secondary button-compact" id="dictate-button" type="button">${icon("mic")}语音输入</button><button class="button button-secondary button-compact" id="reuse-conditions" type="button">沿用最近一条</button><span class="field-help">点上面的词条可以把术语直接拼进框里，只补充数字和变化；语音只用来补剩下的部分，在安静处对着麦克风说更准。</span></div></div>
     <div class="field"><label for="measure-files">原始数据（可选）</label><input id="measure-files" type="file" accept=".csv,.txt,.tsv,.dat,.json,.xlsx" multiple><span class="field-help" id="measure-file-label">最多 3 个文件，单个不超过 8 MB；原件只保存在 Mac Mini。</span></div>
     <p class="inline-alert" id="measure-error" role="alert"></p>
     <p class="mic-help" id="mic-help" hidden></p>
@@ -1736,6 +1764,20 @@ function measureDialog() {
   modal("新建测量记录", "保存后系统会把条件与原始数据对应起来，并生成趋势反馈。", content, buttons);
   state.dictatedText = "";
   document.getElementById("dictate-button").addEventListener("click", (event) => startDictation(event.currentTarget));
+  const conditionField = document.getElementById("measure-conditions");
+  document.getElementById("condition-chips").addEventListener("click", (event) => {
+    const chip = event.target.closest("[data-insert]");
+    if (chip) insertConditionText(conditionField, chip.dataset.insert);
+  });
+  document.getElementById("reuse-conditions").addEventListener("click", () => {
+    const latest = (state.data?.labRecords || []).find((record) => (record.conditions || "").trim());
+    if (!latest) { showToast("还没有可以沿用的历史条件，先手动填一条。"); return; }
+    conditionField.value = latest.conditions;
+    const system = document.getElementById("measure-system");
+    if (system && latest.system) system.value = latest.system;
+    conditionField.focus();
+    showToast("已填入最近一条条件，改掉不同的部分即可。");
+  });
   document.getElementById("measure-files").addEventListener("change", (event) => {
     const files = [...(event.currentTarget.files || [])];
     const label = document.getElementById("measure-file-label");

@@ -78,6 +78,18 @@ const LABDESK_EN = {
   "五号楼与七号楼公共区域": "Building 5 and 7 shared areas",
 
   "界面钝化": "Interface passivation",
+  "常用词条": "Common terms",
+  "沿用最近一条": "Reuse latest",
+  "体系": "System",
+  "添加剂": "Additive",
+  "纯铅": "Pure lead",
+  "硅片": "Silicon wafer",
+  "量子点": "Quantum dots",
+  "异常": "Anomaly",
+  "第 批第 片": "Batch __, piece __",
+  "还没有可以沿用的历史条件，先手动填一条。": "No earlier conditions to reuse yet — fill one in manually.",
+  "已填入最近一条条件，改掉不同的部分即可。": "Latest conditions filled in — edit whatever differs.",
+  "点上面的词条可以把术语直接拼进框里，只补充数字和变化；语音只用来补剩下的部分，在安静处对着麦克风说更准。": "Tap the terms above to build the text, adding only numbers and changes; use voice just for the rest, spoken close to the mic in a quiet spot.",
   "密度泛函理论": "DFT",
   "打开完整目录查看": "Open the full catalogue",
   "关键词来自每次分析自动提取，也可以在文献分析里手动调整。":
