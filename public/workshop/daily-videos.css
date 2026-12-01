@@ -1,0 +1,25 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  background: #f3f6fa;
+  color: #172b45;
+}
+body { margin: 0; }
+main { max-width: 46rem; margin: auto; padding: clamp(1rem, 4vw, 2.5rem); }
+header { margin-bottom: 1.5rem; }
+h1, h2, p { margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: clamp(1.65rem, 4vw, 2rem); }
+header p, .entry-meta { color: #445b73; margin-top: .4rem; }
+article { border: 1px solid #dce5ef; border-radius: .85rem; background: white; padding: 1rem; margin-bottom: .8rem; }
+article h2 { font-size: 1.2rem; }
+article p + p { margin-top: .6rem; }
+.entry-description { white-space: pre-wrap; }
+.refs { margin-top: .7rem; }
+.refs ul { margin: .4rem 0 0; padding-inline-start: 1.5rem; }
+a { color: #16487f; overflow-wrap: anywhere; }
+button { color: white; background: #205387; min-height: 2.65rem; font: inherit; font-weight: 600; border: 0; border-radius: .4rem; padding: .45rem .8rem; cursor: pointer; }
+button:disabled { opacity: .55; cursor: wait; }
+button:focus-visible, a:focus-visible { outline: solid 3px #986000; outline-offset: 3px; }
+.entry-actions { margin-top: .9rem; display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+.entry-status { color: #542b2b; }
+video { display: block; width: 100%; max-height: 68vh; background: #101721; border-radius: .5rem; margin-top: .65rem; }

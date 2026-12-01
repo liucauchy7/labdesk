@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.13";
+const APP_VERSION = "1.4.15";
 
 const state = {
   route: "overview",
@@ -171,6 +171,7 @@ function disconnect(message = "", keepSavedCode = false) {
     vaultClearCode();
   }
   modalRoot.innerHTML = "";
+  if (document.getElementById("workshop-frame")?.getAttribute("src") === "/workshop/daily-videos.html") closeWorkshop(true);
   setConnected(false);
   if (message) document.getElementById("connect-error").textContent = message;
 }
@@ -1527,7 +1528,36 @@ function openWorkshop(url, title) {
   frame.src = url;
   overlay.hidden = false;
   document.body.style.overflow = "hidden";
-  history.pushState({ workshop: true }, "", url);
+  // Keep the authenticated workbench as the reload target for this iframe.
+  history.pushState({ workshop: true }, "", url === "/workshop/daily-videos.html" ? window.location.href : url);
+}
+
+async function handleDailyVideoMessage(event) {
+  const frame = document.getElementById("workshop-frame");
+  const overlay = document.getElementById("workshop-overlay");
+  const request = event.data;
+  if (event.origin !== window.location.origin || !frame || !overlay || overlay.hidden ||
+      event.source !== frame.contentWindow || frame.getAttribute("src") !== "/workshop/daily-videos.html" ||
+      !request || request.channel !== "labdesk-workshop-videos" || !Number.isSafeInteger(request.requestId)) return;
+  if (request.action !== "catalog" && (request.action !== "play" || typeof request.id !== "string" ||
+      !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(request.id))) return;
+  const reply = { channel: request.channel, requestId: request.requestId };
+  if (!state.token) {
+    reply.error = "请先登录工作台。";
+  } else {
+    try {
+      // The frame never receives the workbench's Bearer credential.
+      const response = request.action === "catalog"
+        ? await api("/api/workshop/videos")
+        : await api("/api/workshop/videos/play", { method: "POST", body: JSON.stringify({ id: request.id }) });
+      reply.payload = await response.json();
+    } catch (problem) {
+      reply.error = problem.message || "暂时无法打开日报视频。";
+    }
+  }
+  if (!overlay.hidden && frame.getAttribute("src") === "/workshop/daily-videos.html") {
+    event.source.postMessage(reply, event.origin);
+  }
 }
 
 function closeWorkshop(fromPop) {
@@ -3242,6 +3272,7 @@ function applyBootLanguage() {
 
 applyBootLanguage();
 
+window.addEventListener("message", handleDailyVideoMessage);
 const workshopClose = document.getElementById("workshop-close");
 if (workshopClose) workshopClose.addEventListener("click", () => closeWorkshop(false));
 window.addEventListener("popstate", () => {

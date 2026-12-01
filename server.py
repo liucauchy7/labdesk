@@ -13,6 +13,7 @@ import queue
 import re
 import secrets
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -21,7 +22,8 @@ import urllib.parse
 import urllib.request
 import uuid
 import wave
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -171,6 +173,20 @@ class SpeechWorker:
             self.stop()
 
 
+WORKSHOP_VIDEO_API = "/api/workshop/videos"
+WORKSHOP_VIDEO_STREAM = WORKSHOP_VIDEO_API + "/media/"
+WORKSHOP_VIDEO_PAGE = "/workshop/daily-videos.html"
+WORKSHOP_VIDEO_COOKIE = "__Secure-LabDeskWorkshopMedia"
+WORKSHOP_VIDEO_SIGNING_KEY = secrets.token_bytes(32)
+WORKSHOP_VIDEO_TTL = 15 * 60
+WORKSHOP_VIDEO_MAX_CATALOG = 1024 * 1024
+WORKSHOP_VIDEO_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+WORKSHOP_VIDEO_SLOTS = threading.BoundedSemaphore(2)
+WORKSHOP_VIDEO_RATE = 144 * 1024  # bytes/sec per stream; ~2.36 Mbit/s combined
+WORKSHOP_VIDEO_CHUNK = 16 * 1024
+WORKSHOP_VIDEO_ENABLED = os.environ.get("LAB_WORKSHOP_VIDEO_ENABLED", "1").strip() == "1"
+WORKSHOP_DOI_URL = re.compile(r"https://doi\.org/10\.[0-9]{4,9}/[^\s<>\\?#]+")
+
 WORKSHOP = [
     {
         "id": "precursor-calculator",
@@ -178,6 +194,13 @@ WORKSHOP = [
         "author": "马鸣宇",
         "desc": "按浓度、片数和冗余算配液体积，给出各药品称量值与溶剂配比；支持保存配方和导出 CSV。",
         "url": "/workshop/precursor-calculator.html",
+    },
+    {
+        "id": "daily-videos",
+        "title": "日报视频",
+        "author": "Cauchy",
+        "desc": "按日报日期倒序查看视频和原文链接。",
+        "url": WORKSHOP_VIDEO_PAGE,
     },
 ]
 
@@ -354,6 +377,95 @@ def read_research():
 
 def clean_text(value, limit=500):
     return str(value or "").strip()[:limit]
+
+
+def workshop_media_path(video_id):
+    if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id):
+        raise FileNotFoundError
+    path = STORAGE / "workshop-videos" / "media" / (video_id + ".mp4")
+    if path.resolve() != path:
+        raise FileNotFoundError  # Do not follow links out of the managed media tree.
+    return path
+
+
+def workshop_video_catalog(only_id=None):
+    """Read the bounded, separately published manifest; never on /api/state."""
+    if not WORKSHOP_VIDEO_ENABLED:
+        return []
+    path = STORAGE / "workshop-videos" / "catalog.json"
+    if path.resolve() != path:
+        raise ValueError("Invalid video catalog path")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > WORKSHOP_VIDEO_MAX_CATALOG:
+                raise ValueError("Invalid video catalog file")
+            data = source.read(WORKSHOP_VIDEO_MAX_CATALOG + 1)
+    except FileNotFoundError:
+        return []
+    if len(data) > WORKSHOP_VIDEO_MAX_CATALOG:
+        raise ValueError("Video catalog too large")
+    payload = json.loads(data)
+    rows = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or len(rows) > 500:
+        raise ValueError("Invalid video catalog")
+    items, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        video_id, report_date = row.get("id"), row.get("reportDate")
+        if only_id is not None and video_id != only_id:
+            continue
+        title, author = clean_text(row.get("title"), 160), clean_text(row.get("author"), 60)
+        if not title or not author or not isinstance(report_date, str):
+            continue
+        try:
+            media = workshop_media_path(video_id)
+            if video_id in seen or date.fromisoformat(report_date).isoformat() != report_date:
+                continue
+            info = media.stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+                continue
+        except (OSError, RuntimeError, ValueError):
+            continue
+        references = []
+        raw_references = row.get("references")
+        if isinstance(raw_references, list):
+            for reference in raw_references[:20]:
+                if not isinstance(reference, dict):
+                    continue
+                label = clean_text(reference.get("label"), 180)
+                url = reference.get("url")
+                if label and isinstance(url, str) and len(url) <= 512 and WORKSHOP_DOI_URL.fullmatch(url):
+                    references.append({"label": label, "url": url})
+        entry = {"id": video_id, "reportDate": report_date, "title": title, "author": author,
+                 "description": clean_text(row.get("description"), 800), "references": references}
+        duration = row.get("durationSeconds")
+        if type(duration) is int and 0 < duration <= 86400:
+            entry["durationSeconds"] = duration
+        items.append(entry)
+        seen.add(video_id)
+    return sorted(items, key=lambda item: (item["reportDate"], item["id"]), reverse=True)
+
+
+def workshop_video_ticket(video_id, expires):
+    signature = hmac.digest(WORKSHOP_VIDEO_SIGNING_KEY, f"{video_id}:{expires}".encode("ascii"), "sha256").hex()
+    return f"{expires}.{signature}"
+
+
+def workshop_video_range(header, size):
+    """Return the inclusive bounds for precisely one satisfiable byte range."""
+    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", header.strip(), re.IGNORECASE)
+    if not match or not any(match.groups()):
+        return None
+    first, last = match.groups()
+    if not first:
+        count = int(last)
+        return (max(0, size - count), size - 1) if count else None
+    start = int(first)
+    end = min(size - 1, int(last)) if last else size - 1
+    return (start, end) if start <= end else None
 
 
 def decode_data_url(value, accepted_types, limit):
@@ -861,10 +973,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(content)))
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
+        video_page = urlparse(self.path).path == WORKSHOP_VIDEO_PAGE
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if video_page else "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Permissions-Policy", "camera=(self), microphone=(self), geolocation=()")
-        if self.path.startswith("/wbg"):
+        if video_page:
+            csp = "default-src 'none'; style-src 'self'; script-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
+        elif self.path.startswith("/wbg"):
             csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'"
         else:
             csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'"
@@ -945,8 +1060,162 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, ValueError):
             raise ValueError("请求内容无法解析。")
 
+    def workshop_video_list(self):
+        try:
+            rows = workshop_video_catalog()
+        except (OSError, RuntimeError, ValueError):
+            self.send_json(503, {"error": "暂时无法读取日报视频目录。"})
+            return
+        self.send_json(200, {"enabled": WORKSHOP_VIDEO_ENABLED, "items": rows})
+
+    def workshop_video_play(self):
+        # An explicit Bearer is required before this handler. Reject cross-origin
+        # browser requests as well; non-browser authorized clients may omit Origin.
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host", "")
+        loopback = re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", host)
+        allowed_origin = origin in ("https://app.nzjlab.cn",) or bool(loopback and origin == "http://" + host)
+        if (origin and not allowed_origin) or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+            self.send_json(403, {"error": "请从已登录的工作台打开日报视频。"})
+            return
+        if not WORKSHOP_VIDEO_ENABLED:
+            self.send_json(403, {"error": "日报视频已暂停。"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 1024:
+                raise ValueError
+            body = self.read_json()
+            video_id = body.get("id") if isinstance(body, dict) else None
+            if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id):
+                raise ValueError
+        except ValueError:
+            self.send_json(400, {"error": "无效的视频请求。"})
+            return
+        try:
+            found = workshop_video_catalog(video_id)
+        except (OSError, RuntimeError, ValueError):
+            self.send_json(503, {"error": "暂时无法读取日报视频目录。"})
+            return
+        if not found:
+            self.send_json(404, {"error": "这条日报视频尚未发布。"})
+            return
+        # The media representation is MP4, but a cacheable file extension on
+        # the request URL allows the CDN to rewrite the browser cache lifetime.
+        media_url = WORKSHOP_VIDEO_STREAM + video_id
+        expires = int(time.time()) + WORKSHOP_VIDEO_TTL
+        ticket = workshop_video_ticket(video_id, expires)
+        cookie = (f"{WORKSHOP_VIDEO_COOKIE}={ticket}; Path={media_url}; Max-Age={WORKSHOP_VIDEO_TTL}; "
+                  "Secure; HttpOnly; SameSite=Strict")
+        self.send_json(200, {"url": media_url}, {"Set-Cookie": cookie})
+
+    def workshop_video_stream(self, url_path, head_only=False):
+        def respond(status, length=0, more=None):
+            self.send_response(status)
+            self.send_header("Cache-Control", "private, no-store, no-transform")
+            self.send_header("CDN-Cache-Control", "no-store")
+            self.send_header("Vary", "Cookie")
+            self.send_header("Content-Length", str(length))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            for name, value in (more or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+
+        video_id = url_path[len(WORKSHOP_VIDEO_STREAM):]
+        if not WORKSHOP_VIDEO_ID.fullmatch(video_id):
+            respond(404)
+            return
+        if not WORKSHOP_VIDEO_ENABLED or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+            respond(403)
+            return
+        jar = SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except CookieError:
+            respond(403)
+            return
+        cookie = jar.get(WORKSHOP_VIDEO_COOKIE)
+        ticket = re.fullmatch(r"([0-9]{1,12})\.[0-9a-f]{64}", cookie.value) if cookie else None
+        if not ticket:
+            respond(403)
+            return
+        expires = int(ticket.group(1))
+        if expires <= time.time() or not hmac.compare_digest(ticket.group(0), workshop_video_ticket(video_id, expires)):
+            respond(403)
+            return
+        if not WORKSHOP_VIDEO_SLOTS.acquire(blocking=False):
+            respond(429, more={"Retry-After": "2"})
+            return
+        try:
+            try:
+                listed = workshop_video_catalog(video_id)
+            except (OSError, RuntimeError, ValueError):
+                respond(503)
+                return
+            if not listed:
+                respond(404)
+                return
+            try:
+                # O_NONBLOCK also avoids hanging if a local operator accidentally puts a FIFO here.
+                fd = os.open(workshop_media_path(video_id), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except (OSError, RuntimeError, ValueError):
+                respond(404)
+                return
+            with os.fdopen(fd, "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+                    respond(404)
+                    return
+                size = info.st_size
+                headers = {"Accept-Ranges": "bytes"}
+                range_values = self.headers.get_all("Range", [])
+                # This endpoint emits no validators, so If-Range cannot match.
+                if range_values and not self.headers.get("If-Range"):
+                    bounds = workshop_video_range(range_values[0], size) if len(range_values) == 1 else None
+                    if bounds is None:
+                        headers["Content-Range"] = f"bytes */{size}"
+                        respond(416, more=headers)
+                        return
+                    start, end = bounds
+                    headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+                    status = 206
+                else:
+                    start, end, status = 0, size - 1, 200
+                headers["Content-Type"] = "video/mp4"
+                remaining = end - start + 1
+                self.connection.settimeout(8)
+                respond(status, remaining, headers)
+                if not head_only:
+                    source.seek(start)
+                    next_write = time.monotonic()
+                    while remaining:
+                        chunk = source.read(min(remaining, WORKSHOP_VIDEO_CHUNK))
+                        if not chunk:
+                            break
+                        delay = next_write - time.monotonic()
+                        if delay > 0:
+                            time.sleep(delay)
+                        next_write = time.monotonic() + len(chunk) / WORKSHOP_VIDEO_RATE
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+        except (ConnectionError, TimeoutError):
+            pass  # Closing the player frequently cancels an outstanding byte range.
+        finally:
+            WORKSHOP_VIDEO_SLOTS.release()
+
+    def do_HEAD(self):
+        path = urlparse(self.path).path
+        if path.startswith(WORKSHOP_VIDEO_STREAM):
+            self.workshop_video_stream(path, head_only=True)
+        else:
+            self.send_error(501)
+
     def do_GET(self):
         parsed = urlparse(self.path)
+        if parsed.path.startswith(WORKSHOP_VIDEO_STREAM):
+            self.workshop_video_stream(parsed.path)
+            return
         path = unquote(parsed.path)
         if path == "/downloads/ninglab-labdesk-debug.apk":
             file_path = DOWNLOADS / "ninglab-labdesk-debug.apk"
@@ -958,6 +1227,9 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         if path.startswith("/api/") and not self.require_token():
+            return
+        if path == WORKSHOP_VIDEO_API:
+            self.workshop_video_list()
             return
         if path == "/api/state":
             try:
@@ -1230,6 +1502,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlparse(self.path).path
         if not self.require_token():
+            return
+        if path == WORKSHOP_VIDEO_API + "/play":
+            self.workshop_video_play()
             return
         try:
             if path == "/api/transcribe" and self.headers.get_content_type() == "audio/wav":
