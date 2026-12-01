@@ -187,6 +187,13 @@ WORKSHOP_VIDEO_CHUNK = 16 * 1024
 WORKSHOP_VIDEO_ENABLED = os.environ.get("LAB_WORKSHOP_VIDEO_ENABLED", "1").strip() == "1"
 WORKSHOP_DOI_URL = re.compile(r"https://doi\.org/10\.[0-9]{4,9}/[^\s<>\\?#]+")
 
+# Industry-investment reading room: article bodies live in the data directory,
+# never in the public repository, and are only served to authenticated clients.
+INVESTMENT_API = "/api/workshop/investment"
+INVESTMENT_MAX_JSON = 1024 * 1024
+INVESTMENT_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+INVESTMENT_BLOCK_TYPES = {"h", "h2", "p", "table"}
+
 WORKSHOP = [
     {
         "id": "precursor-calculator",
@@ -201,6 +208,14 @@ WORKSHOP = [
         "author": "Cauchy",
         "desc": "按日报日期倒序查看视频和原文链接。",
         "url": WORKSHOP_VIDEO_PAGE,
+    },
+    {
+        "id": "industry-investment",
+        "title": "产业投资",
+        "author": "cauchy",
+        "desc": "行业直播纪要、产业观察与投资线索，手机和电脑都能直接读。",
+        "url": "",
+        "kind": "investment",
     },
 ]
 
@@ -1046,6 +1061,111 @@ class Handler(BaseHTTPRequestHandler):
             AUTH_FAILURES.pop(client, None)
         return True
 
+    def investment_file(self, name):
+        folder = STORAGE / "workshop-investment"
+        path = folder / name
+        if folder.is_symlink() or path.is_symlink() or not path.is_file():
+            raise FileNotFoundError(name)
+        return path
+
+    def investment_json(self, name):
+        path = self.investment_file(name)
+        if path.stat().st_size > INVESTMENT_MAX_JSON:
+            raise ValueError("article file too large")
+        with path.open("rb") as source:
+            return json.loads(source.read().decode("utf-8"))
+
+    def investment_manifest(self):
+        try:
+            payload = self.investment_json("index.json")
+        except (FileNotFoundError, OSError, ValueError):
+            return []
+        entries = payload.get("articles") if isinstance(payload, dict) else None
+        if not isinstance(entries, list):
+            return []
+        items = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            item_id = entry.get("id")
+            if not isinstance(item_id, str) or not INVESTMENT_ID.fullmatch(item_id):
+                continue
+            items.append({
+                "id": item_id,
+                "title": clean_text(entry.get("title"), 200),
+                "subtitle": clean_text(entry.get("subtitle"), 300),
+                "author": clean_text(entry.get("author"), 60),
+                "date": clean_text(entry.get("date"), 40),
+                "summary": clean_text(entry.get("summary"), 400),
+                "hasPdf": bool(entry.get("hasPdf")),
+            })
+        return items
+
+    @staticmethod
+    def clean_article_blocks(blocks):
+        if not isinstance(blocks, list):
+            return []
+        cleaned = []
+        for block in blocks[:400]:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("t")
+            if kind in ("h", "h2", "p"):
+                text = clean_text(block.get("text"), 4000)
+                if text:
+                    cleaned.append({"t": kind, "text": text})
+            elif kind == "table":
+                rows = block.get("rows")
+                if not isinstance(rows, list):
+                    continue
+                table = []
+                for row in rows[:80]:
+                    if not isinstance(row, list):
+                        continue
+                    table.append([clean_text(cell, 300) for cell in row[:8]])
+                if table:
+                    cleaned.append({"t": "table", "rows": table})
+        return cleaned
+
+    def investment_list(self):
+        self.send_json(200, {"articles": self.investment_manifest()}, {"Cache-Control": "private, no-store"})
+
+    def investment_article(self, item_id):
+        entries = {entry["id"]: entry for entry in self.investment_manifest()}
+        meta = entries.get(item_id)
+        if meta is None:
+            self.send_error(404)
+            return
+        try:
+            payload = self.investment_json(item_id + ".json")
+        except (FileNotFoundError, OSError, ValueError):
+            self.send_error(404)
+            return
+        self.send_json(200, {"article": {
+            "id": item_id,
+            "title": clean_text(payload.get("title"), 200) or meta["title"],
+            "subtitle": clean_text(payload.get("subtitle"), 300) or meta["subtitle"],
+            "author": clean_text(payload.get("author"), 60) or meta["author"],
+            "date": clean_text(payload.get("date"), 40) or meta["date"],
+            "hasPdf": meta["hasPdf"],
+            "blocks": self.clean_article_blocks(payload.get("blocks")),
+        }}, {"Cache-Control": "private, no-store"})
+
+    def investment_pdf(self, item_id):
+        meta = {entry["id"]: entry for entry in self.investment_manifest()}.get(item_id)
+        if meta is None or not meta["hasPdf"]:
+            self.send_error(404)
+            return
+        try:
+            path = self.investment_file(item_id + ".pdf")
+        except FileNotFoundError:
+            self.send_error(404)
+            return
+        filename = urllib.parse.quote((meta["title"] or item_id) + ".pdf", safe="")
+        self.send_file(200, path, "application/pdf", {
+            "Content-Disposition": "attachment; filename*=UTF-8''" + filename,
+        })
+
     def read_json(self):
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -1230,6 +1350,16 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == WORKSHOP_VIDEO_API:
             self.workshop_video_list()
+            return
+        if path == INVESTMENT_API:
+            self.investment_list()
+            return
+        if path.startswith(INVESTMENT_API + "/"):
+            rest = path[len(INVESTMENT_API) + 1:]
+            if rest.endswith("/pdf"):
+                self.investment_pdf(rest[:-4])
+            else:
+                self.investment_article(rest)
             return
         if path == "/api/state":
             try:

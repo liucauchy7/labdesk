@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.15";
+const APP_VERSION = "1.4.16";
 
 const state = {
   route: "overview",
@@ -26,7 +26,11 @@ const state = {
   litAuthors: [],
   litAdditives: [],
   litQuery: "",
-  forumTab: "ideas",
+  forumTab: "workshop",
+  investArticles: null,
+  investArticle: null,
+  investId: "",
+  investLoading: false,
   pendingImages: [],
   litPage: 30,
   etag: "",
@@ -268,8 +272,8 @@ function setRoute(route) {
 }
 
 function updateNavigation() {
-  const names = { overview: "总览", collab: "协作平台", measure: "测量记录", research: "文献协作", upkeep: "卫生与仪器", hygiene: "卫生与仪器", equipment: "卫生与仪器", photos: "照片总览", forum: "Harness 平台" };
-  const aliases = { research: "collab" };
+  const names = { overview: "总览", collab: "协作平台", measure: "测量记录", research: "文献协作", upkeep: "卫生与仪器", hygiene: "卫生与仪器", equipment: "卫生与仪器", photos: "照片总览", forum: "Harness 平台", investment: "产业投资" };
+  const aliases = { research: "collab", investment: "forum" };
   const active = aliases[state.route] || state.route;
   const sectionName = names[state.route] || "总览";
   document.getElementById("topbar-section").textContent = (typeof labdeskTranslate === "function") ? labdeskTranslate(sectionName) : sectionName;
@@ -297,6 +301,7 @@ function render() {
     equipment: renderUpkeep,
     photos: renderPhotos,
     forum: renderForum,
+    investment: renderInvestment,
   };
   photoObserver?.disconnect();
   page.innerHTML = (views[state.route] || renderOverview)();
@@ -1577,7 +1582,7 @@ function renderForum() {
   const open = ideas.filter((idea) => idea.status === "open" && !idea.done);
   const ready = ideas.filter((idea) => idea.status === "approved" && !idea.done);
   const done = ideas.filter((idea) => idea.done);
-  const tab = ["rants", "workshop", "trash"].includes(state.forumTab) ? state.forumTab : "ideas";
+  const tab = ["ideas", "rants", "trash"].includes(state.forumTab) ? state.forumTab : "workshop";
   const workshop = state.data?.workshop || [];
   const trash = state.data?.trash || [];
   const action = tab === "rants"
@@ -1595,9 +1600,9 @@ function renderForum() {
     : "提想法、投票，达到条件就排期实现";
   return `${pageHead("Harness 平台", subtitle, action)}
     <div class="collab-tabs" role="tablist">
+      <button class="collab-tab ${tab === "workshop" ? "is-active" : ""}" data-forum-tab="workshop" role="tab">${icon("tool")}创意工坊<span>${workshop.length}</span></button>
       <button class="collab-tab ${tab === "ideas" ? "is-active" : ""}" data-forum-tab="ideas" role="tab">${icon("spark")}功能想法<span>${ideas.length}</span></button>
       <button class="collab-tab ${tab === "rants" ? "is-active" : ""}" data-forum-tab="rants" role="tab">${icon("forum")}匿名吐槽<span>${rants.length}</span></button>
-      <button class="collab-tab ${tab === "workshop" ? "is-active" : ""}" data-forum-tab="workshop" role="tab">${icon("tool")}创意工坊<span>${workshop.length}</span></button>
       <button class="collab-tab ${tab === "trash" ? "is-active" : ""}" data-forum-tab="trash" role="tab">${icon("close")}回收站<span>${trash.length}</span></button>
     </div>
     ${tab === "trash"
@@ -1617,13 +1622,113 @@ function renderForum() {
           <div class="workshop-head"><span class="workshop-icon">${icon("tool")}</span><span class="workshop-author">${escapeHtml(item.author || "组内")}</span></div>
           <h3>${escapeHtml(item.title)}</h3>
           <p>${escapeHtml(item.desc || "")}</p>
-          <button type="button" class="button button-secondary button-compact" data-open-workshop="${escapeHtml(item.url)}" data-workshop-title="${escapeHtml(item.title)}">打开${icon("arrow")}</button>
+          ${item.kind === "investment"
+            ? `<button type="button" class="button button-secondary button-compact" data-open-investment="1">打开${icon("arrow")}</button>`
+            : `<button type="button" class="button button-secondary button-compact" data-open-workshop="${escapeHtml(item.url)}" data-workshop-title="${escapeHtml(item.title)}">打开${icon("arrow")}</button>`}
         </article>`).join("")}</div>` : `<div class="section-card empty-state compact"><span class="empty-icon">${icon("tool")}</span><strong>还没有工具</strong><p>写好的小工具可以放到创意工坊里。</p></div>`)
       : tab === "rants"
       ? (rants.length ? `<div class="rant-list">${rants.map(rantCard).join("")}</div>` : `<div class="section-card empty-state compact"><span class="empty-icon">${icon("forum")}</span><strong>还没有吐槽</strong><p>点右上角，匿名说两句。</p></div>`)
       : `${section("可以实施", `${ready.length} 条等待排期`, ready, "还没有达到条件的想法")}
     ${section("征集中", `${open.length} 条正在收集意见`, open, "还没有新想法，点右上角提一个")}
     ${done.length ? section("已上线", `${done.length} 条已完成`, done, "") : ""}`}`;
+}
+
+async function ensureInvestArticles() {
+  if (state.investArticles) return state.investArticles;
+  const response = await api("/api/workshop/investment");
+  const payload = await response.json();
+  state.investArticles = Array.isArray(payload.articles) ? payload.articles : [];
+  return state.investArticles;
+}
+
+async function ensureInvestArticle(id) {
+  if (!id) return null;
+  if (state.investArticle && state.investArticle.id === id) return state.investArticle;
+  const response = await api(`/api/workshop/investment/${encodeURIComponent(id)}`);
+  const payload = await response.json();
+  state.investArticle = payload.article || null;
+  return state.investArticle;
+}
+
+function articleBlock(block) {
+  if (!block || typeof block !== "object") return "";
+  if (block.t === "h") return `<h2 class="article-h">${escapeHtml(block.text)}</h2>`;
+  if (block.t === "h2") return `<h3 class="article-h2">${escapeHtml(block.text)}</h3>`;
+  if (block.t === "table") {
+    const rows = Array.isArray(block.rows) ? block.rows : [];
+    const cell = (tag, value) => `<${tag}>${escapeHtml(String(value == null ? "" : value)).replace(/\n/g, "<br>")}</${tag}>`;
+    const head = rows.length ? `<thead><tr>${rows[0].map((value) => cell("th", value)).join("")}</tr></thead>` : "";
+    const body = rows.slice(1).map((row) => `<tr>${row.map((value) => cell("td", value)).join("")}</tr>`).join("");
+    return `<div class="article-table-wrap"><table class="article-table">${head}<tbody>${body}</tbody></table></div>`;
+  }
+  return block.text ? `<p class="article-p">${escapeHtml(block.text)}</p>` : "";
+}
+
+function renderInvestment() {
+  const back = `<button class="button button-secondary" data-investment-back="1">${icon("arrow")}返回创意工坊</button>`;
+  if (state.investId) {
+    const ready = state.investArticle && state.investArticle.id === state.investId ? state.investArticle : null;
+    if (!ready) {
+      if (!state.investLoading) {
+        state.investLoading = true;
+        ensureInvestArticle(state.investId)
+          .catch(() => showToast("纪要打开失败，请稍后重试。"))
+          .finally(() => {
+            state.investLoading = false;
+            if (state.route === "investment" && state.token) render();
+          });
+      }
+      return `${pageHead("产业投资", "正在打开纪要…", back)}<div class="section-card empty-state compact"><span class="empty-icon">${icon("book")}</span><strong>正在打开纪要…</strong></div>`;
+    }
+    const pdf = ready.hasPdf ? `<button class="button button-secondary" data-action="download-article-pdf">${icon("file")}下载 PDF 原件</button>` : "";
+    return `${pageHead(escapeHtml(ready.title), escapeHtml(ready.subtitle || ""), back + pdf)}
+      <article class="article">${ready.blocks.map(articleBlock).join("")}
+        <p class="article-foot">${escapeHtml(ready.author || "cauchy")} · ${escapeHtml(ready.date || "")}</p>
+      </article>`;
+  }
+  if (!state.investArticles) {
+    if (!state.investLoading) {
+      state.investLoading = true;
+      ensureInvestArticles()
+        .catch(() => showToast("产业投资暂时读不出来，请稍后重试。"))
+        .finally(() => {
+          state.investLoading = false;
+          if (state.route === "investment" && state.token) render();
+        });
+    }
+    return `${pageHead("产业投资", "行业直播纪要、产业观察与投资线索", back)}<div class="section-card empty-state compact"><span class="empty-icon">${icon("book")}</span><strong>正在读取文章列表…</strong></div>`;
+  }
+  const articles = state.investArticles;
+  const list = articles.length
+    ? `<div class="invest-list">${articles.map((item) => `<article class="invest-row">
+        <div class="invest-main">
+          <h3>${escapeHtml(item.title)}</h3>
+          <p>${escapeHtml(item.summary || "")}</p>
+          <p class="invest-meta">${escapeHtml(item.author || "cauchy")} · ${escapeHtml(item.date || "")}</p>
+        </div>
+        <button type="button" class="button button-secondary button-compact" data-open-article="${escapeHtml(item.id)}">阅读${icon("arrow")}</button>
+      </article>`).join("")}</div>`
+    : `<div class="section-card empty-state compact"><span class="empty-icon">${icon("book")}</span><strong>还没有文章</strong><p>新纪要放到服务器的产业投资目录后会出现在这里。</p></div>`;
+  return `${pageHead("产业投资", "行业直播纪要、产业观察与投资线索，手机和电脑都能直接读", back)}${list}`;
+}
+
+async function downloadArticlePdf() {
+  const id = state.investArticle?.id || state.investId;
+  if (!id) return;
+  try {
+    const response = await api(`/api/workshop/investment/${encodeURIComponent(id)}/pdf`);
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${state.investArticle?.title || "产业投资"}.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (problem) {
+    showToast(problem.message || "PDF 下载失败，请稍后重试。");
+  }
 }
 
 function rantDialog() {
@@ -3118,6 +3223,31 @@ document.addEventListener("click", (event) => {
   }
   const forumTab = event.target.closest("[data-forum-tab]");
   if (forumTab) { state.forumTab = forumTab.dataset.forumTab; render(); return; }
+  if (event.target.closest("[data-open-investment]")) {
+    state.route = "investment";
+    state.investId = "";
+    state.investArticle = null;
+    render();
+    window.scrollTo({ top: 0 });
+    return;
+  }
+  const openArticle = event.target.closest("[data-open-article]");
+  if (openArticle) {
+    state.investId = openArticle.dataset.openArticle;
+    state.investArticle = null;
+    render();
+    window.scrollTo({ top: 0 });
+    return;
+  }
+  if (event.target.closest("[data-investment-back]")) {
+    state.route = "forum";
+    state.forumTab = "workshop";
+    state.investId = "";
+    state.investArticle = null;
+    render();
+    return;
+  }
+  if (action === "download-article-pdf") { downloadArticlePdf(); return; }
   const collabTab = event.target.closest("[data-collab-tab]");
   if (collabTab) { state.collabTab = collabTab.dataset.collabTab; state.litPage = 30; render(); return; }
   if (action === "toggle-lit-details") { state.litExpandAll = !state.litExpandAll; render(); return; }

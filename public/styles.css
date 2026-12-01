@@ -1036,3 +1036,28 @@ html, body { max-width: 100%; overflow-x: hidden; }
   .modal .button { min-height: 44px; }
   .lightbox-close { width: 44px; height: 44px; }
 }
+
+/* v1.4.16 产业投资：文章阅读排版（手机与桌面共用一套） */
+.invest-list { display: flex; flex-direction: column; gap: 10px; }
+.invest-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.invest-main { min-width: 0; }
+.invest-row h3 { margin: 0 0 5px; font-size: 15px; line-height: 1.5; }
+.invest-row p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.invest-row .invest-meta { margin-top: 7px; color: var(--faint); font-size: 11px; }
+.article { max-width: 780px; margin: 0 auto 28px; padding: 24px 26px 30px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 15px; line-height: 1.9; color: #26332e; }
+.article-h { margin: 30px 0 10px; padding-bottom: 7px; border-bottom: 1px solid #eef2ef; font-size: 18px; line-height: 1.5; }
+.article-h:first-child { margin-top: 0; }
+.article-h2 { margin: 22px 0 8px; font-size: 15.5px; color: #1f4d3f; }
+.article-p { margin: 0 0 12px; }
+.article-table-wrap { margin: 12px 0 20px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.article-table { width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.65; }
+.article-table th, .article-table td { padding: 7px 9px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+.article-table th { background: #f6f8f7; font-weight: 600; white-space: nowrap; }
+.article-table tbody tr:nth-child(even) { background: #fbfcfb; }
+.article-foot { margin: 26px 0 0; padding-top: 12px; border-top: 1px solid #eef2ef; color: var(--faint); font-size: 11px; }
+@media (max-width: 720px) {
+  .invest-row { flex-direction: column; align-items: stretch; }
+  .invest-row .button { align-self: flex-start; }
+  .article { padding: 18px 15px 26px; border-left: 0; border-right: 0; border-radius: 0; font-size: 16px; line-height: 1.85; }
+  .article-table { font-size: 13px; }
+}
