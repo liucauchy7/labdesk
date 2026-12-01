@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.16";
+const APP_VERSION = "1.4.17";
 
 const state = {
   route: "overview",
@@ -31,6 +31,8 @@ const state = {
   investArticle: null,
   investId: "",
   investLoading: false,
+  investError: false,
+  investArticleError: false,
   pendingImages: [],
   litPage: 30,
   etag: "",
@@ -1638,6 +1640,7 @@ async function ensureInvestArticles() {
   const response = await api("/api/workshop/investment");
   const payload = await response.json();
   state.investArticles = Array.isArray(payload.articles) ? payload.articles : [];
+  state.investError = false;
   return state.investArticles;
 }
 
@@ -1647,7 +1650,12 @@ async function ensureInvestArticle(id) {
   const response = await api(`/api/workshop/investment/${encodeURIComponent(id)}`);
   const payload = await response.json();
   state.investArticle = payload.article || null;
+  state.investArticleError = !state.investArticle;
   return state.investArticle;
+}
+
+function investmentRetry(message) {
+  return `<div class="section-card empty-state compact"><span class="empty-icon">${icon("book")}</span><strong>${message}</strong><button class="button button-secondary button-compact" data-retry-investment="1">重试</button></div>`;
 }
 
 function articleBlock(block) {
@@ -1669,10 +1677,13 @@ function renderInvestment() {
   if (state.investId) {
     const ready = state.investArticle && state.investArticle.id === state.investId ? state.investArticle : null;
     if (!ready) {
+      if (state.investArticleError) {
+        return `${pageHead("产业投资", "纪要暂时打不开", back)}${investmentRetry("纪要打开失败")}`;
+      }
       if (!state.investLoading) {
         state.investLoading = true;
         ensureInvestArticle(state.investId)
-          .catch(() => showToast("纪要打开失败，请稍后重试。"))
+          .catch(() => { state.investArticleError = true; })
           .finally(() => {
             state.investLoading = false;
             if (state.route === "investment" && state.token) render();
@@ -1687,10 +1698,13 @@ function renderInvestment() {
       </article>`;
   }
   if (!state.investArticles) {
+    if (state.investError) {
+      return `${pageHead("产业投资", "文章列表暂时读不出来", back)}${investmentRetry("产业投资暂时读不出来")}`;
+    }
     if (!state.investLoading) {
       state.investLoading = true;
       ensureInvestArticles()
-        .catch(() => showToast("产业投资暂时读不出来，请稍后重试。"))
+        .catch(() => { state.investError = true; })
         .finally(() => {
           state.investLoading = false;
           if (state.route === "investment" && state.token) render();
@@ -3248,6 +3262,14 @@ document.addEventListener("click", (event) => {
     return;
   }
   if (action === "download-article-pdf") { downloadArticlePdf(); return; }
+  if (event.target.closest("[data-retry-investment]")) {
+    state.investError = false;
+    state.investArticleError = false;
+    state.investArticles = null;
+    state.investArticle = null;
+    render();
+    return;
+  }
   const collabTab = event.target.closest("[data-collab-tab]");
   if (collabTab) { state.collabTab = collabTab.dataset.collabTab; state.litPage = 30; render(); return; }
   if (action === "toggle-lit-details") { state.litExpandAll = !state.litExpandAll; render(); return; }

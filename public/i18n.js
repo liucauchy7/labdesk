@@ -678,6 +678,10 @@ const LABDESK_EN = {
   "行业直播纪要、产业观察与投资线索": "Livestream notes, industry watch and investment leads",
   "行业直播纪要、产业观察与投资线索，手机和电脑都能直接读": "Livestream notes, industry watch and investment leads — readable on phone and desktop.",
   "纪要打开失败，请稍后重试。": "Could not open the notes — try again.",
+  "纪要打开失败": "Could not open the notes",
+  "纪要暂时打不开": "The notes are unavailable right now",
+  "文章列表暂时读不出来": "The article list is unavailable right now",
+  "产业投资暂时读不出来": "Industry & investment is unavailable right now",
   "产业投资暂时读不出来，请稍后重试。": "Industry & investment is unavailable — try again shortly.",
   "PDF 下载失败，请稍后重试。": "PDF download failed — try again.",
   /* v1.4.6 gap-fill: dictation */
