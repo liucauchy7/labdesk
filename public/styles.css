@@ -886,7 +886,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px
 .pdf-batch-state.is-error { color: #a4543f; }
 
 /* literature free-text search */
-.lit-search-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
+.lit-search-bar { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; flex-wrap: wrap; }
+.lit-sort { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--faint); font-size: 11px; white-space: nowrap; }
+.lit-sort select { min-height: 34px; padding: 4px 8px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 5px; font: inherit; font-size: 12px; }
 .lit-search { flex: 1 1 auto; min-width: 0; padding: 9px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: var(--ink); font-size: 13px; }
 .lit-search:focus { border-color: #b7d5c6; outline: none; box-shadow: 0 0 0 3px rgb(49 121 100 / 12%); }
 .lit-search::-webkit-search-cancel-button { display: none; }

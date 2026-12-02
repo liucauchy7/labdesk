@@ -420,16 +420,21 @@
       send("poster", job.entry.id).then((payload) => {
         if (payload && typeof payload.url === "string") {
           posterCache.set(job.entry.id, payload.url);
-          job.img.src = payload.url;
+          job.cover.style.backgroundImage = `url("${payload.url}")`;
+          job.cover.parentElement?.classList.add("has-poster");
         }
       }).catch(() => {}).finally(() => { posterRunning -= 1; pumpPosters(); });
     }
   }
 
-  function loadPoster(entry, img) {
+  function loadPoster(entry, cover) {
     const cached = posterCache.get(entry.id);
-    if (cached) { img.src = cached; return; }
-    posterQueue.push({ entry, img });
+    if (cached) {
+      cover.style.backgroundImage = `url("${cached}")`;
+      cover.parentElement?.classList.add("has-poster");
+      return;
+    }
+    posterQueue.push({ entry, cover });
     pumpPosters();
   }
 
@@ -440,9 +445,9 @@
         posterObserver.unobserve(record.target);
         if (record.target.dataset.posterLoaded === "1") continue;
         record.target.dataset.posterLoaded = "1";
-        const img = record.target.querySelector("img");
+        const cover = record.target.querySelector(".cover-img");
         const entry = record.target.__entry;
-        if (img && entry) loadPoster(entry, img);
+        if (cover && entry) loadPoster(entry, cover);
       }
     }, { rootMargin: "300px" })
     : null;
@@ -453,11 +458,9 @@
     article.setAttribute("role", "button");
     article.__entry = entry;
     const thumb = node("div", undefined, "thumb");
-    const img = node("img");
-    img.alt = "";
-    img.loading = "lazy";
-    img.decoding = "async";
-    thumb.append(img);
+    const cover = node("div", undefined, "cover-img");
+    const coverTitle = node("span", entry.title, "cover-title");
+    thumb.append(cover, coverTitle);
     const duration = durationLabel(entry);
     if (duration) thumb.append(node("span", duration, "duration"));
     const views = node("p", viewsLabel(entry.views), "video-views");
@@ -471,8 +474,8 @@
       }
     });
     if (posterObserver) posterObserver.observe(article);
-    else loadPoster(entry, img);
-    return { article, img };
+    else loadPoster(entry, cover);
+    return { article, cover };
   }
 
   function openModal(entry) {

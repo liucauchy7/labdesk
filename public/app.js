@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.27";
+const APP_VERSION = "1.4.28";
 
 const state = {
   route: "overview",
@@ -36,6 +36,7 @@ const state = {
   investArticleError: false,
   pendingImages: [],
   litPage: 30,
+  litSort: "recent",
   etag: "",
   litSearchFocus: false,
   litMatchAll: false,
@@ -1393,6 +1394,20 @@ async function refreshAfterLiteratureChange() {
   render();
 }
 
+function literatureTime(item) {
+  const value = String(item.updatedAt || item.createdAt || "").replace(" ", "T");
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : 0;
+}
+
+function sortLiterature(items) {
+  const sorted = [...items];
+  if (state.litSort === "oldest") sorted.sort((a, b) => literatureTime(a) - literatureTime(b));
+  else if (state.litSort === "title") sorted.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "zh-CN"));
+  else sorted.sort((a, b) => literatureTime(b) - literatureTime(a));
+  return sorted;
+}
+
 function renderCollab() {
   const tab = state.collabTab || "literature";
   if (tab === "literature" && !state.literatureLoaded) {
@@ -1415,7 +1430,7 @@ function renderCollab() {
     item.title, item.summary, item.journal, item.doi, item.study_object,
     item.methods, item.corresponding, (item.keywords || []).join(" "),
   ].join(" ").toLowerCase().includes(query)) : scoped;
-  const literature = filterLiterature(searched, state.litMethods, state.litAuthors, state.litMatchAll, state.litAdditives, state.litJournals);
+  const literature = sortLiterature(filterLiterature(searched, state.litMethods, state.litAuthors, state.litMatchAll, state.litAdditives, state.litJournals));
   const labRecords = (state.data?.labRecords || []).filter((item) => filter === "all" || item.system === filter);
   const filters = [{ id: "all", name: "全部方向" }, ...(state.data?.systems || [])];
   const tagFiltered = Boolean(state.litMethods.length || state.litAuthors.length || state.litAdditives.length || state.litJournals.length || query);
@@ -1426,7 +1441,7 @@ function renderCollab() {
       <button class="collab-tab ${tab === "lab" ? "is-active" : ""}" data-collab-tab="lab" role="tab">${icon("spark")}实验室进展协作平台<span>${(state.data?.labRecords || []).length}</span></button>
     </div>
     <div class="filter-bar"><div class="filter-options">${filters.map((item) => `<button class="filter-button ${filter === item.id ? "is-active" : ""}" data-system-filter="${item.id}">${escapeHtml(item.name)}</button>`).join("")}</div><span class="filter-spacer"></span><span class="muted-count">${tab === "literature" ? (tagFiltered ? `${literature.length} / ${scoped.length} 条文献分析` : `${literature.length} 条文献分析`) : `${labRecords.length} 条实验进展`}</span></div>
-    ${tab === "literature" ? `<div class="lit-search-bar"><input id="lit-search" class="lit-search" type="search" value="${escapeHtml(state.litQuery)}" placeholder="搜索标题、方法、通讯作者、添加剂或关键词" autocomplete="off">${state.litQuery ? `<button type="button" class="subtle-link" data-clear-lit-search>清除</button>` : ""}</div>` : ""}
+    ${tab === "literature" ? `<div class="lit-search-bar"><input id="lit-search" class="lit-search" type="search" value="${escapeHtml(state.litQuery)}" placeholder="搜索标题、方法、通讯作者、添加剂或关键词" autocomplete="off">${state.litQuery ? `<button type="button" class="subtle-link" data-clear-lit-search>清除</button>` : ""}<label class="lit-sort"><span>排序</span><select id="lit-sort"><option value="recent" ${state.litSort === "recent" ? "selected" : ""}>最近更新</option><option value="oldest" ${state.litSort === "oldest" ? "selected" : ""}>最早更新</option><option value="title" ${state.litSort === "title" ? "selected" : ""}>标题</option></select></label></div>` : ""}
     ${tab === "literature" ? literatureStats(scoped, literature) : ""}
     ${tab === "literature" && literature.length ? `<div class="lit-toolbar"><span></span><button type="button" class="subtle-link" data-action="toggle-lit-details">${icon("book")}${state.litExpandAll ? "全部收起" : "全部展开"}</button></div>` : ""}
     ${tab === "literature"
@@ -3467,6 +3482,11 @@ document.addEventListener("input", (event) => {
 document.addEventListener("change", (event) => {
   if (event.target.id === "hygiene-assignee-filter") {
     state.hygieneAssignee = event.target.value;
+    render();
+  }
+  if (event.target.id === "lit-sort") {
+    state.litSort = event.target.value;
+    state.litPage = 30;
     render();
   }
 });
