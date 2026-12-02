@@ -281,6 +281,8 @@ def empty_db():
         "trash": [],
         "workshopClicks": {},
         "videoPlays": {},
+        "videoLikes": {},
+        "videoComments": {},
     }
 
 
@@ -301,6 +303,8 @@ def read_db():
             "trash": value.get("trash", []),
             "workshopClicks": value.get("workshopClicks", {}) if isinstance(value.get("workshopClicks"), dict) else {},
             "videoPlays": value.get("videoPlays", {}) if isinstance(value.get("videoPlays"), dict) else {},
+            "videoLikes": value.get("videoLikes", {}) if isinstance(value.get("videoLikes"), dict) else {},
+            "videoComments": value.get("videoComments", {}) if isinstance(value.get("videoComments"), dict) else {},
         }
     except (OSError, ValueError):
         return empty_db()
@@ -1389,11 +1393,18 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             with LOCK:
-                plays = read_db().get("videoPlays", {})
+                db = read_db()
         except Exception:
-            plays = {}
+            db = {}
+        plays = db.get("videoPlays", {})
+        likes = db.get("videoLikes", {})
+        comments = db.get("videoComments", {})
         for row in rows:
             row["views"] = int(plays.get(row["id"]) or 0)
+            stats = likes.get(row["id"]) or {}
+            row["likes"] = int(stats.get("like") or 0)
+            row["dislikes"] = int(stats.get("dislike") or 0)
+            row["commentCount"] = len(comments.get(row["id"]) or [])
         body = {"enabled": WORKSHOP_VIDEO_ENABLED, "items": rows}
         match = workshop_daily_match(rows) if rows else None
         if match is not None:
@@ -1488,6 +1499,51 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(503)
             return
         self.send_file(200, path, "image/png", {"Cache-Control": "private, max-age=86400"})
+
+    def workshop_video_react(self):
+        try:
+            body = self.read_json()
+            video_id = body.get("id") if isinstance(body, dict) else None
+            reaction = body.get("reaction") if isinstance(body, dict) else None
+            if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id) or reaction not in ("like", "dislike"):
+                raise ValueError
+        except ValueError:
+            self.send_json(400, {"error": "无效的点赞请求。"})
+            return
+        with LOCK:
+            db = read_db()
+            table = db.setdefault("videoLikes", {})
+            entry = table.setdefault(video_id, {"like": 0, "dislike": 0})
+            entry[reaction] = int(entry.get(reaction) or 0) + 1
+            save_db(db)
+        self.send_json(200, {"id": video_id, "likes": int(entry.get("like") or 0), "dislikes": int(entry.get("dislike") or 0)})
+
+    def workshop_video_comments(self, video_id):
+        with LOCK:
+            db = read_db()
+        rows = (db.get("videoComments", {}).get(video_id) or [])[-200:]
+        self.send_json(200, {"comments": rows})
+
+    def workshop_video_comment(self):
+        try:
+            body = self.read_json()
+            video_id = body.get("id") if isinstance(body, dict) else None
+            text = clean_text(body.get("text"), 500) if isinstance(body, dict) else ""
+            name = clean_text(body.get("name"), 40) if isinstance(body, dict) else ""
+            if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id) or not text:
+                raise ValueError
+        except ValueError:
+            self.send_json(400, {"error": "评论不能为空。"})
+            return
+        comment = {"id": uuid.uuid4().hex, "name": name or "组内成员", "text": text, "at": now_iso()}
+        with LOCK:
+            db = read_db()
+            table = db.setdefault("videoComments", {})
+            rows = table.setdefault(video_id, [])
+            rows.append(comment)
+            table[video_id] = rows[-200:]
+            save_db(db)
+        self.send_json(200, {"comment": comment})
 
     def workshop_video_stream(self, url_path, head_only=False):
         def respond(status, length=0, more=None):
@@ -1620,6 +1676,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/poster"):
             self.workshop_video_poster(path[len(WORKSHOP_VIDEO_API) + 1:-len("/poster")])
+            return
+        if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/comments"):
+            self.workshop_video_comments(path[len(WORKSHOP_VIDEO_API) + 1:-len("/comments")])
             return
         if path == INVESTMENT_API:
             self.investment_list()
@@ -1910,6 +1969,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == WORKSHOP_VIDEO_API + "/play":
             self.workshop_video_play()
+            return
+        if path == WORKSHOP_VIDEO_API + "/react":
+            self.workshop_video_react()
+            return
+        if path == WORKSHOP_VIDEO_API + "/comment":
+            self.workshop_video_comment()
             return
         try:
             if path == "/api/transcribe" and self.headers.get_content_type() == "audio/wav":

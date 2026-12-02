@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.29";
+const APP_VERSION = "1.4.30";
 
 const state = {
   route: "overview",
@@ -1481,7 +1481,7 @@ function renderCollab() {
     </div>
     <div class="filter-bar"><div class="filter-options">${filters.map((item) => `<button class="filter-button ${filter === item.id ? "is-active" : ""}" data-system-filter="${item.id}">${escapeHtml(item.name)}</button>`).join("")}</div><span class="filter-spacer"></span><span class="muted-count">${tab === "literature" ? (tagFiltered ? `${literature.length} / ${scoped.length} 条文献分析` : `${literature.length} 条文献分析`) : `${labRecords.length} 条实验进展`}</span></div>
     ${tab === "literature" ? `<div class="lit-search-bar"><input id="lit-search" class="lit-search" type="search" value="${escapeHtml(state.litQuery)}" placeholder="搜索标题、方法、通讯作者、添加剂或关键词" autocomplete="off">${state.litQuery ? `<button type="button" class="subtle-link" data-clear-lit-search>清除</button>` : ""}<div class="lit-scope" role="group" aria-label="搜索范围">${[["meta", "标题/作者"], ["summary", "分析结论"], ["sop", "SOP"]].map(([key, label]) => `<label><input type="checkbox" data-lit-scope="${key}" ${state.litScope.includes(key) ? "checked" : ""}>${label}</label>`).join("")}</div><label class="lit-sort"><span>排序</span><select id="lit-sort"><option value="recent" ${state.litSort === "recent" ? "selected" : ""}>最新发表</option><option value="oldest" ${state.litSort === "oldest" ? "selected" : ""}>最早发表</option><option value="title" ${state.litSort === "title" ? "selected" : ""}>标题</option></select></label></div>` : ""}
-    ${tab === "literature" ? literatureStats(scoped, literature) : ""}
+    ${tab === "literature" ? literatureStats(searched, literature) : ""}
     ${tab === "literature" && literature.length ? `<div class="lit-toolbar"><span></span><button type="button" class="subtle-link" data-action="toggle-lit-details">${icon("book")}${state.litExpandAll ? "全部收起" : "全部展开"}</button></div>` : ""}
     ${tab === "literature"
       ? (literature.length ? `<div class="lit-grid">${literature.slice(0, state.litPage).map(literatureCard).join("")}</div>${literature.length > state.litPage ? `<div class="load-more-wrap"><button class="button button-secondary" data-action="more-lit">加载更多 (${Math.min(state.litPage, literature.length)}/${literature.length})</button></div>` : ""}` : `<div class="section-card empty-state"><span class="empty-icon">${icon("book")}</span><strong>${tagFiltered ? "当前筛选下没有文献" : "这个方向还没有文献分析"}</strong><p>${tagFiltered ? "换一个方法标签或通讯作者，也可以清除筛选。" : "导入分析结论与链接即可，不需要上传 PDF 原件。"}</p>${tagFiltered ? `<button class="button button-secondary button-compact" data-clear-lit-filters>清除筛选</button>` : `<button class="button button-primary button-compact" data-action="add-literature">${icon("plus")}添加第一条</button>`}</div>`)
@@ -1679,7 +1679,7 @@ async function handleDailyVideoMessage(event) {
   if (event.origin !== window.location.origin || !frame || !overlay || overlay.hidden ||
       event.source !== frame.contentWindow || frame.getAttribute("src") !== characterizationVideoPage ||
       !request || request.channel !== "labdesk-workshop-videos" || !Number.isSafeInteger(request.requestId)) return;
-  const allowedActions = ["catalog", "play", "poster"];
+  const allowedActions = ["catalog", "play", "poster", "comments", "comment", "react"];
   if (!allowedActions.includes(request.action)) return;
   if (request.action !== "catalog" && (typeof request.id !== "string" ||
       !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(request.id))) return;
@@ -1697,6 +1697,25 @@ async function handleDailyVideoMessage(event) {
       if (request.action === "poster") {
         const image = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/poster`);
         reply.payload = { url: await blobToDataUrl(await image.blob()) };
+      } else if (request.action === "comments") {
+        const response = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/comments`);
+        reply.payload = await response.json();
+      } else if (request.action === "react") {
+        if (!["like", "dislike"].includes(request.reaction)) return;
+        const response = await api("/api/workshop/videos/react", {
+          method: "POST",
+          body: JSON.stringify({ id: request.id, reaction: request.reaction }),
+        });
+        reply.payload = await response.json();
+      } else if (request.action === "comment") {
+        const text = typeof request.text === "string" ? request.text.trim().slice(0, 500) : "";
+        const name = typeof request.name === "string" ? request.name.trim().slice(0, 40) : "";
+        if (!text) return;
+        const response = await api("/api/workshop/videos/comment", {
+          method: "POST",
+          body: JSON.stringify({ id: request.id, text, name }),
+        });
+        reply.payload = await response.json();
       } else {
         const response = request.action === "catalog"
           ? await api("/api/workshop/videos")

@@ -14,6 +14,14 @@
   const modalRefs = document.getElementById("video-refs");
   const modalStatus = node("span", undefined, "entry-status");
   modalStatus.setAttribute("role", "status");
+  const likeRow = document.getElementById("video-like-row");
+  const commentCount = document.getElementById("video-comment-count");
+  const commentForm = document.getElementById("comment-form");
+  const commentName = document.getElementById("comment-name");
+  const commentText = document.getElementById("comment-text");
+  const commentList = document.getElementById("video-comment-list");
+  const relatedList = document.getElementById("video-related");
+  let allEntries = [];
   const idPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   const doiPattern = /^https:\/\/doi\.org\/10\.[0-9]{4,9}\/[^\s<>\\?#]+$/;
   const languages = { zh: "中文", en: "English" };
@@ -24,7 +32,7 @@
   let sequence = (window.crypto?.getRandomValues(new Uint32Array(1))[0] || 0) * 1048576;
   let active = null;
 
-  function send(action, id, variant) {
+  function send(action, id, extra) {
     return new Promise((resolve, reject) => {
       const requestId = ++sequence;
       const timer = setTimeout(() => {
@@ -33,7 +41,7 @@
       }, 10000);
       pending.set(requestId, { resolve, reject, timer });
       const request = { channel, requestId, action, id };
-      if (variant) Object.assign(request, { quality: variant.quality, audio: variant.audio });
+      if (extra && typeof extra === "object") Object.assign(request, extra);
       window.parent.postMessage(request, origin);
     });
   }
@@ -492,9 +500,97 @@
       link.rel = "noopener noreferrer";
       modalRefs.append(link);
     });
+    renderLikes(entry);
+    renderRelated(entry);
+    loadComments(entry);
+    commentText.value = "";
     modal.hidden = false;
     modalClose.focus({ preventScroll: true });
   }
+
+  function renderLikes(entry) {
+    likeRow.replaceChildren();
+    const chosen = localStorage.getItem("labdesk.videoLiked." + entry.id);
+    const like = action(`赞 ${Number(entry.likes) || 0}`, () => react(entry, "like"));
+    const dislike = action(`踩 ${Number(entry.dislikes) || 0}`, () => react(entry, "dislike"));
+    like.className = "video-react" + (chosen === "like" ? " is-active" : "");
+    dislike.className = "video-react" + (chosen === "dislike" ? " is-active" : "");
+    like.disabled = Boolean(chosen);
+    dislike.disabled = Boolean(chosen);
+    likeRow.append(like, dislike, node("span", `${entry.author} · ${entry.reportDate} · ${viewsLabel(entry.views)}`, "video-modal-meta"));
+  }
+
+  async function react(entry, reaction) {
+    try {
+      const payload = await send("react", entry.id, { reaction });
+      entry.likes = payload.likes;
+      entry.dislikes = payload.dislikes;
+      localStorage.setItem("labdesk.videoLiked." + entry.id, reaction);
+      renderLikes(entry);
+    } catch (problem) {
+      modalStatus.textContent = problem.message || "点赞失败，请稍后重试。";
+    }
+  }
+
+  function commentRow(comment) {
+    const row = node("article", undefined, "comment");
+    const head = node("div", undefined, "comment-head");
+    head.append(node("strong", comment.name || "组内成员"), node("span", String(comment.at || "").replace("T", " ").slice(0, 16)));
+    row.append(head, node("p", comment.text || ""));
+    return row;
+  }
+
+  async function loadComments(entry) {
+    commentList.replaceChildren(node("p", "正在读取评论…", "comment-empty"));
+    try {
+      const payload = await send("comments", entry.id);
+      const rows = Array.isArray(payload.comments) ? payload.comments : [];
+      commentCount.textContent = rows.length ? `（${rows.length}）` : "";
+      commentList.replaceChildren(...(rows.length
+        ? rows.slice().reverse().map(commentRow)
+        : [node("p", "还没有评论，来写第一条。", "comment-empty")]));
+    } catch (problem) {
+      commentList.replaceChildren(node("p", problem.message || "评论暂时读不出来。", "comment-empty"));
+    }
+  }
+
+  function renderRelated(entry) {
+    relatedList.replaceChildren();
+    const others = allEntries.filter((item) => item.id !== entry.id).slice(0, 12);
+    if (!others.length) {
+      relatedList.append(node("p", "暂无其他视频。", "comment-empty"));
+      return;
+    }
+    others.forEach((item) => {
+      const button = node("button", undefined, "related-item");
+      button.type = "button";
+      const cover = node("div", undefined, "related-thumb");
+      const cached = posterCache.get(item.id);
+      if (cached) cover.style.backgroundImage = `url("${cached}")`;
+      const info = node("div", undefined, "related-info");
+      info.append(node("strong", item.title), node("span", `${item.author} · ${item.reportDate}`), node("span", viewsLabel(item.views)));
+      button.append(cover, info);
+      button.addEventListener("click", () => play(item, button, null));
+      relatedList.append(button);
+    });
+  }
+
+  commentForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const text = commentText.value.trim();
+    if (!text || !active) return;
+    const button = commentForm.querySelector("button[type=submit]");
+    if (button) button.disabled = true;
+    try {
+      await send("comment", active.entry.id, { text, name: commentName.value.trim() });
+      commentText.value = "";
+      await loadComments(active.entry);
+    } catch (problem) {
+      modalStatus.textContent = problem.message || "评论发送失败，请稍后重试。";
+    } finally {
+      if (button) button.disabled = false;
+    }
+  });
 
   function closeModal() {
     if (modal.hidden) return;
@@ -527,6 +623,7 @@
       return;
     }
     const entries = Array.isArray(items) ? items.filter((entry) => entry && typeof entry.id === "string" && idPattern.test(entry.id)) : [];
+    allEntries = entries;
     if (!entries.length) {
       titleStatus.textContent = "暂无已发布的表征科普视频。";
       return;

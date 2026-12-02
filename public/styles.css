@@ -958,8 +958,9 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .ov-action { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; color: #46534e; font-size: 12px; cursor: pointer; }
 .ov-action:hover { border-color: #bcd6c9; background: #f7fbf8; color: var(--green-dark); }
 .ov-action .icon { width: 14px; height: 14px; }
-.ov-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
-.ov-col { display: grid; gap: 14px; min-width: 0; }
+.ov-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
+.ov-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ov-col > section:last-child { flex: 1 1 auto; }
 .ov-ai { height: 100%; }
 .ov-ai .priority-assistant-form textarea { min-height: 92px; }
 @media (max-width: 1100px) {

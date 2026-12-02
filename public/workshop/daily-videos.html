@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>表征科普视频 · Labdesk</title>
-  <link rel="stylesheet" href="./daily-videos.css?v=6">
-  <script defer src="./daily-videos.js?v=7"></script>
+  <link rel="stylesheet" href="./daily-videos.css?v=8">
+  <script defer src="./daily-videos.js?v=9"></script>
 </head>
 <body>
   <main>
@@ -24,10 +24,26 @@
         <h2 id="video-modal-title"></h2>
         <button type="button" class="video-modal-close" data-close-player aria-label="关闭播放器">✕</button>
       </div>
-      <div id="video-stage" class="video-stage"></div>
-      <div class="video-modal-foot">
-        <div id="video-actions" class="entry-actions"></div>
-        <p id="video-refs" class="refs"></p>
+      <div class="video-modal-body">
+        <div class="video-main">
+          <div id="video-stage" class="video-stage"></div>
+          <div id="video-actions" class="entry-actions"></div>
+          <div id="video-like-row" class="video-like-row"></div>
+          <p id="video-refs" class="refs"></p>
+          <section class="video-comments">
+            <h3>评论 <span id="video-comment-count"></span></h3>
+            <form id="comment-form" class="comment-form">
+              <input id="comment-name" maxlength="40" placeholder="署名（可选）" autocomplete="off">
+              <textarea id="comment-text" maxlength="500" rows="2" placeholder="说说这条视频讲清楚了什么、哪里还想追问……" required></textarea>
+              <button type="submit">发表评论</button>
+            </form>
+            <div id="video-comment-list" class="comment-list"></div>
+          </section>
+        </div>
+        <aside class="video-related">
+          <h3>相关视频</h3>
+          <div id="video-related" class="related-list"></div>
+        </aside>
       </div>
     </section>
   </div>
