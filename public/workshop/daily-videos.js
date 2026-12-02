@@ -21,6 +21,7 @@
   const commentText = document.getElementById("comment-text");
   const commentList = document.getElementById("video-comment-list");
   const relatedList = document.getElementById("video-related");
+  const suggestionList = document.getElementById("video-suggestions");
   let allEntries = [];
   const idPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   const doiPattern = /^https:\/\/doi\.org\/10\.[0-9]{4,9}\/[^\s<>\\?#]+$/;
@@ -503,6 +504,7 @@
     renderLikes(entry);
     renderRelated(entry);
     loadComments(entry);
+    loadSuggestions(entry);
     commentText.value = "";
     modal.hidden = false;
     modalClose.focus({ preventScroll: true });
@@ -573,6 +575,32 @@
       button.addEventListener("click", () => play(item, button, null));
       relatedList.append(button);
     });
+  }
+
+  async function loadSuggestions(entry) {
+    suggestionList.replaceChildren(node("p", "正在读取…", "comment-empty"));
+    try {
+      const payload = await send("suggestions", entry.id);
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      if (!items.length) {
+        suggestionsListEmpty();
+        return;
+      }
+      const meta = node("p", `每周自动生成 · ${String(payload.generatedAt || "").slice(0, 10)} · 基于 ${payload.commentCount || 0} 条评论`, "suggestion-meta");
+      suggestionList.replaceChildren(meta, ...items.map((item) => {
+        const row = node("article", undefined, "suggestion");
+        row.append(node("strong", item.point || ""));
+        row.append(node("p", item.suggestion || ""));
+        if (item.evidence) row.append(node("span", "依据：" + item.evidence, "suggestion-evidence"));
+        return row;
+      }));
+    } catch (problem) {
+      suggestionList.replaceChildren(node("p", problem.message || "建议暂时读不出来。", "comment-empty"));
+    }
+  }
+
+  function suggestionsListEmpty() {
+    suggestionList.replaceChildren(node("p", "还没有建议。积累几条评论后，系统每周自动整理一次，这里会出现修改清单。", "comment-empty"));
   }
 
   commentForm.addEventListener("submit", async (event) => {

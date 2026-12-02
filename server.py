@@ -1172,6 +1172,116 @@ def aggregate_topics(db):
     return topics[:12]
 
 
+WORKSHOP_SUGGESTION_INTERVAL = 7 * 24 * 3600
+
+
+def workshop_suggestion_path(video_id):
+    if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id):
+        raise FileNotFoundError
+    folder = STORAGE / "workshop-videos" / "suggestions"
+    path = folder / (video_id + ".json")
+    if path.resolve() != path:
+        raise FileNotFoundError
+    return path
+
+
+def workshop_suggestion_snapshot(video_id):
+    try:
+        path = workshop_suggestion_path(video_id)
+        if not path.is_file() or path.stat().st_size > 256 * 1024:
+            return {"items": []}
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"items": []}
+
+
+def workshop_generate_suggestion(video_id, comments):
+    rows = workshop_video_catalog(video_id, include_editions=False)
+    entry = rows[0] if rows else {"title": video_id, "description": ""}
+    text = "\n".join("- %s：%s" % (clean_text(row.get("name"), 40) or "组内成员",
+                                   clean_text(row.get("text"), 500))
+                     for row in comments[-60:])[:6000]
+    prompt = (
+        "你是科普视频的编辑。下面是组内成员对一期表征科普视频的评论，以及视频标题与简介。\n"
+        "请只输出一个 JSON 对象：{\"summary\": 一句话总评, \"items\": [{\"point\": 评论指出的问题或缺口, "
+        "\"suggestion\": 具体怎么改（改哪一段、补什么例子或数据）, \"evidence\": 依据的评论原话关键词}]}。\n"
+        "要求：3-6 条；只针对评论里真实出现的意见，不要编造；如果评论都是称赞，就给出保持/扩展建议；"
+        "不要建议改视频之外的东西。\n\n"
+        "视频标题：%s\n视频简介：%s\n\n评论：\n%s\n" % (
+            clean_text(entry.get("title"), 160), clean_text(entry.get("description"), 800), text)
+    )
+    messages = [{"role": "system", "content": "你只输出 JSON，不编造评论里没有的意见。"},
+                {"role": "user", "content": prompt}]
+    if LIT_BASE_URL and LIT_MODEL:
+        answer = _llm_request(LIT_BASE_URL, LIT_MODEL, LIT_API_KEY, messages, 1800, 180)
+    else:
+        answer = llm_complete(messages, max_tokens=1500, timeout=150)
+    fields = parse_json_object(answer) or {}
+    items = []
+    for raw in (fields.get("items") or [])[:8]:
+        if not isinstance(raw, dict):
+            continue
+        point = clean_text(raw.get("point"), 300)
+        suggestion = clean_text(raw.get("suggestion"), 400)
+        if point and suggestion:
+            items.append({"point": point, "suggestion": suggestion,
+                          "evidence": clean_text(raw.get("evidence"), 80)})
+    if not items:
+        return
+    payload = {
+        "videoId": video_id,
+        "generatedAt": now_iso(),
+        "generatedAtTs": time.time(),
+        "commentCount": len(comments),
+        "summary": clean_text(fields.get("summary"), 300),
+        "items": items,
+    }
+    path = workshop_suggestion_path(video_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def refresh_workshop_suggestions(force=False):
+    with LOCK:
+        db = read_db()
+    comments = db.get("videoComments", {})
+    now = time.time()
+    for video_id, rows in list(comments.items()):
+        if not rows:
+            continue
+        try:
+            path = workshop_suggestion_path(video_id)
+        except FileNotFoundError:
+            continue
+        stale = True
+        if path.is_file() and not force:
+            try:
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                stale = now - float(saved.get("generatedAtTs") or 0) > WORKSHOP_SUGGESTION_INTERVAL
+            except (OSError, ValueError):
+                stale = True
+        if not stale:
+            continue
+        try:
+            workshop_generate_suggestion(video_id, rows)
+            print("Workshop suggestions refreshed: %s" % video_id)
+        except Exception as exc:
+            print("Workshop suggestion failed (%s): %s" % (video_id, exc))
+
+
+def workshop_suggestion_loop():
+    while True:
+        try:
+            refresh_workshop_suggestions()
+        except Exception as exc:
+            print("Suggestion loop error: %s" % exc)
+        time.sleep(3600)
+
+
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "LabWorkspace/0.1"
 
@@ -1545,6 +1655,23 @@ class Handler(BaseHTTPRequestHandler):
             save_db(db)
         self.send_json(200, {"comment": comment})
 
+    def workshop_video_suggestions(self, video_id):
+        self.send_json(200, workshop_suggestion_snapshot(video_id))
+
+    def workshop_refresh_suggestions(self, video_id):
+        with LOCK:
+            rows = read_db().get("videoComments", {}).get(video_id) or []
+        if not rows:
+            self.send_json(400, {"error": "还没有评论，先积累几条再生成。"})
+            return
+        try:
+            workshop_generate_suggestion(video_id, rows)
+        except Exception as exc:
+            print("Manual suggestion failed: %s" % exc)
+            self.send_json(502, {"error": "生成失败，请稍后重试。"})
+            return
+        self.send_json(200, workshop_suggestion_snapshot(video_id))
+
     def workshop_video_stream(self, url_path, head_only=False):
         def respond(status, length=0, more=None):
             self.send_response(status)
@@ -1679,6 +1806,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/comments"):
             self.workshop_video_comments(path[len(WORKSHOP_VIDEO_API) + 1:-len("/comments")])
+            return
+        if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/suggestions"):
+            self.workshop_video_suggestions(path[len(WORKSHOP_VIDEO_API) + 1:-len("/suggestions")])
             return
         if path == INVESTMENT_API:
             self.investment_list()
@@ -1975,6 +2105,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == WORKSHOP_VIDEO_API + "/comment":
             self.workshop_video_comment()
+            return
+        if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/suggestions/refresh"):
+            self.workshop_refresh_suggestions(path[len(WORKSHOP_VIDEO_API) + 1:-len("/suggestions/refresh")])
             return
         try:
             if path == "/api/transcribe" and self.headers.get_content_type() == "audio/wav":
@@ -2555,15 +2688,17 @@ class Handler(BaseHTTPRequestHandler):
         language = clean_text(body.get("language"), 8) or "zh"
         if language not in ("zh", "en", "both"):
             language = "zh"
-        language_rule = LITERATURE_LANGUAGE_RULES.get(language, LITERATURE_LANGUAGE_RULES["zh"])
         prompt = literature_prompt(text, language)
+        messages = [{"role": "system", "content": "你只输出一个 JSON 对象，不要 markdown，不要解释。"},
+                    {"role": "user", "content": prompt}]
         try:
-            answer = llm_complete(
-                [{"role": "system", "content": "你只输出 JSON，不编造论文中不存在的结论。"},
-                 {"role": "user", "content": prompt}],
-                max_tokens=1200, timeout=120,
-                prefer="fallback" if engine == "fast" else "primary",
-            )
+            if LIT_BASE_URL and LIT_MODEL:
+                answer = _llm_request(LIT_BASE_URL, LIT_MODEL, LIT_API_KEY, messages, 2500, 220)
+            else:
+                answer = llm_complete(
+                    messages, max_tokens=2000, timeout=150,
+                    prefer="fallback" if engine == "fast" else "primary",
+                )
         except Exception as exc:
             print("PDF analysis failed: %s" % exc)
             self.send_json(502, {"error": "模型暂时不可用，请稍后重试。"})
@@ -3036,6 +3171,8 @@ def main():
                 LIT_API_KEY = Path(lit_key_path).expanduser().read_text(encoding="utf-8").strip()
             except OSError:
                 LIT_API_KEY = ""
+    if ASR_READY or (LLM_BASE_URL and LLM_MODEL) or (LIT_BASE_URL and LIT_MODEL):
+        threading.Thread(target=workshop_suggestion_loop, daemon=True).start()
     server = LabHTTPServer((args.host, args.port), Handler)
     print("Lab workspace is listening on %s:%s" % (args.host, args.port))
     print("Open locally: http://127.0.0.1:%s" % args.port)

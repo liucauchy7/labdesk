@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.30";
+const APP_VERSION = "1.4.31";
 
 const state = {
   route: "overview",
@@ -1679,7 +1679,7 @@ async function handleDailyVideoMessage(event) {
   if (event.origin !== window.location.origin || !frame || !overlay || overlay.hidden ||
       event.source !== frame.contentWindow || frame.getAttribute("src") !== characterizationVideoPage ||
       !request || request.channel !== "labdesk-workshop-videos" || !Number.isSafeInteger(request.requestId)) return;
-  const allowedActions = ["catalog", "play", "poster", "comments", "comment", "react"];
+  const allowedActions = ["catalog", "play", "poster", "comments", "comment", "react", "suggestions"];
   if (!allowedActions.includes(request.action)) return;
   if (request.action !== "catalog" && (typeof request.id !== "string" ||
       !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(request.id))) return;
@@ -1697,6 +1697,9 @@ async function handleDailyVideoMessage(event) {
       if (request.action === "poster") {
         const image = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/poster`);
         reply.payload = { url: await blobToDataUrl(await image.blob()) };
+      } else if (request.action === "suggestions") {
+        const response = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/suggestions`);
+        reply.payload = await response.json();
       } else if (request.action === "comments") {
         const response = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/comments`);
         reply.payload = await response.json();

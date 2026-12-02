@@ -102,3 +102,11 @@ button:focus-visible, a:focus-visible { outline: solid 3px #986000; outline-offs
   .video-modal-body { grid-template-columns: 1fr; }
   .video-related { border-top: 1px solid #e5e5e5; padding-top: .7rem; }
 }
+.video-suggestions { margin-top: 1rem; border-top: 1px solid #e5e5e5; padding-top: .7rem; }
+.video-suggestions h3 { font-size: .95rem; margin-bottom: .4rem; }
+.suggestion-list { display: grid; gap: .5rem; }
+.suggestion { background: #f4f8ff; border-left: 3px solid #065fd4; border-radius: .4rem; padding: .45rem .6rem; }
+.suggestion strong { display: block; font-size: .85rem; margin-bottom: .15rem; }
+.suggestion p { font-size: .85rem; line-height: 1.5; }
+.suggestion-evidence { display: block; margin-top: .15rem; color: #606060; font-size: .74rem; }
+.suggestion-meta { color: #606060; font-size: .76rem; }
