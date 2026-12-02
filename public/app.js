@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.32";
+const APP_VERSION = "1.4.33";
 
 const state = {
   route: "overview",
@@ -1179,11 +1179,13 @@ function literatureCard(item) {
   const meta = [full.journal, full.year, study].filter(Boolean).join(" · ");
   const wantFab = !steps.length && item.hasFabrication && !detail;
   const wantSummary = !summary && !detail && (isEnglish ? item.hasEnglishSummary : item.hasSummary);
-  const open = (state.litExpandAll || (state.litOpen && state.litOpen.has(item.id))) ? " open" : "";
+  const openFor = (kind) => (state.litExpandAll || (state.litOpen && state.litOpen.has(item.id + ":" + kind))) ? " open" : "";
+  const openSummary = openFor("summary");
+  const openSop = openFor("sop");
   const fabBlock = steps.length
-    ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}SOP（${steps.length} 步）</summary><ol class="lit-step-list">${steps.map((step) => `<li>${stepMarkup(step)}</li>`).join("")}</ol></details>`
+    ? `<details class="lit-details"${openSop} data-lit-open="${escapeHtml(item.id)}" data-lit-kind="sop"><summary>${icon("tool")}SOP（${steps.length} 步）</summary><ol class="lit-step-list">${steps.map((step) => `<li>${stepMarkup(step)}</li>`).join("")}</ol></details>`
     : wantFab
-      ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}SOP</summary><p class="lit-detail-text is-empty">展开后加载…</p></details>`
+      ? `<details class="lit-details"${openSop} data-lit-open="${escapeHtml(item.id)}" data-lit-kind="sop"><summary>${icon("tool")}SOP</summary><p class="lit-detail-text is-empty">展开后加载…</p></details>`
       : "";
   return `<article class="section-card lit-card" data-literature-id="${escapeHtml(item.id)}">
     <div class="lit-head"><span class="system-badge">${escapeHtml(systemName(item.system))}</span>${item.si === "pending" ? `<span class="lit-si-badge" title="这篇没有 SI 附件，结果部分只能依赖正文">SI 待补充</span>` : ""}<span class="lit-date">${formatDate(item.updatedAt || item.createdAt)}</span></div>
@@ -1191,7 +1193,7 @@ function literatureCard(item) {
     ${meta ? `<p class="lit-meta">${escapeHtml(meta)}</p>` : ""}
     ${item.first_author || authors.length ? `<p class="lit-authors">${item.first_author ? `一作 ${escapeHtml(item.first_author)}` : ""}${item.first_author && authors.length ? " · " : ""}${authors.length ? `通讯 ${authors.map(litAuthorLink).join("、")}` : ""}</p>` : ""}
     ${tags.length ? `<div class="lit-tags">${tags.map(litTagButton).join("")}</div>` : ""}
-    <details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("book")}分析结论</summary>${summary ? `<p class="lit-detail-text">${escapeHtml(summary)}</p>` : wantSummary ? `<p class="lit-detail-text is-empty">展开后加载…</p>` : `<p class="lit-detail-text is-empty">还没有写分析结论</p>`}</details>
+    <details class="lit-details"${openSummary} data-lit-open="${escapeHtml(item.id)}" data-lit-kind="summary"><summary>${icon("book")}分析结论</summary>${summary ? `<p class="lit-detail-text">${escapeHtml(summary)}</p>` : wantSummary ? `<p class="lit-detail-text is-empty">展开后加载…</p>` : `<p class="lit-detail-text is-empty">还没有写分析结论</p>`}</details>
     ${fabBlock}
     <div class="lit-foot">
       ${item.link ? `<a class="file-chip" href="${escapeHtml(item.link)}" target="_blank" rel="noreferrer">${icon("external")}原文链接</a>` : `<span class="file-chip is-muted">${icon("file")}未附链接</span>`}
@@ -3524,8 +3526,13 @@ document.addEventListener("toggle", (event) => {
   }
   if (target && target.dataset && target.dataset.litOpen) {
     const id = target.dataset.litOpen;
-    if (!target.open || !id) return;
-    state.litOpen.add(id);
+    if (!id) return;
+    const key = id + ":" + (target.dataset.litKind || "");
+    if (!target.open) {
+      state.litOpen.delete(key);
+      return;
+    }
+    state.litOpen.add(key);
     if (!state.litDetails[id]) {
       ensureLitDetail(id).catch(() => showToast("详情加载失败，请稍后重试。"));
     }
