@@ -8,11 +8,15 @@
   const catalog = document.getElementById("catalog");
   const idPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   const doiPattern = /^https:\/\/doi\.org\/10\.[0-9]{4,9}\/[^\s<>\\?#]+$/;
+  const languages = { zh: "中文", en: "English" };
+  const allowedLanguage = (value) => value === "zh" || value === "en";
+  const mediaPrefix = "/api/workshop/videos/media/";
   const pending = new Map();
-  let sequence = 0;
+  // A reopened frame must not accept a delayed reply to the prior frame's request.
+  let sequence = (window.crypto?.getRandomValues(new Uint32Array(1))[0] || 0) * 1048576;
   let active = null;
 
-  function send(action, id) {
+  function send(action, id, variant) {
     return new Promise((resolve, reject) => {
       const requestId = ++sequence;
       const timer = setTimeout(() => {
@@ -20,7 +24,9 @@
         reject(new Error("工作台暂未响应，请返回创意工坊后重试。"));
       }, 10000);
       pending.set(requestId, { resolve, reject, timer });
-      window.parent.postMessage({ channel, requestId, action, id }, origin);
+      const request = { channel, requestId, action, id };
+      if (variant) Object.assign(request, { quality: variant.quality, audio: variant.audio });
+      window.parent.postMessage(request, origin);
     });
   }
 
@@ -42,56 +48,334 @@
     return element;
   }
 
+  function action(text, fn) {
+    const button = node("button", text);
+    button.type = "button";
+    button.addEventListener("click", fn);
+    return button;
+  }
+
+  function selectControl(bar, name, change) {
+    const label = node("label", undefined, "player-option");
+    const select = node("select");
+    select.setAttribute("aria-label", name);
+    select.addEventListener("change", () => change(select.value));
+    label.append(node("span", name), select);
+    bar.append(label);
+    return select;
+  }
+
+  function choices(select, values, selected, disabled = false) {
+    select.replaceChildren(...values.map(([value, label]) => {
+      const option = node("option", label);
+      option.value = String(value);
+      return option;
+    }));
+    select.value = String(selected);
+    select.disabled = disabled || values.length < 2;
+  }
+
+  function pickVariants(entries) {
+    const unique = new Map();
+    if (Array.isArray(entries)) entries.forEach((item) => {
+      if (item && Number.isInteger(item.quality) && item.quality >= 144 && item.quality <= 4320 && allowedLanguage(item.audio)) {
+        unique.set(`${item.quality}-${item.audio}`, { quality: item.quality, audio: item.audio });
+      }
+    });
+    return [...unique.values()].sort((a, b) => b.quality - a.quality || Number(b.audio === "zh") - Number(a.audio === "zh"));
+  }
+
+  function selectVariant(variants, quality, audio) {
+    return variants.find((v) => v.quality === quality && v.audio === audio) ||
+      variants.find((v) => quality !== null && v.quality === quality) ||
+      variants.find((v) => audio !== null && v.audio === audio) || variants[0] || null;
+  }
+
+  function parseTimestamp(time) {
+    const match = /^(?:(\d{2,}):)?([0-5]\d):([0-5]\d)\.(\d{3})$/.exec(time);
+    return match ? Number(match[1] || 0) * 3600 + Number(match[2]) * 60 + Number(match[3]) + Number(match[4]) / 1000 : NaN;
+  }
+
+  function captionCues(vtt) {
+    if (typeof vtt !== "string" || vtt.length > 256 * 1024 || !/^\uFEFF?WEBVTT(?:[ \t]|\r?\n|$)/.test(vtt)) return [];
+    const cues = [];
+    for (const block of vtt.replace(/\r\n?/g, "\n").split(/\n[ \t]*\n+/).slice(1, 2001)) {
+      const rows = block.split("\n");
+      if (/^(?:NOTE(?:\s|$)|STYLE\s*$|REGION\s*$)/.test(rows[0])) continue;
+      const index = rows[0].includes("-->") ? 0 : 1;
+      const match = /^([^\s]+)\s+-->\s+([^\s]+)(?:\s|$)/.exec(rows[index] || "");
+      if (!match) continue;
+      const start = parseTimestamp(match[1]);
+      const end = parseTimestamp(match[2]);
+      const text = rows.slice(index + 1).join("\n").trim();
+      if (!text || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+      // Native cue text supports the WebVTT markup subset. Treat authored text as text.
+      cues.push([start, end, text.replace(/[&<>]/g, (symbol) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[symbol])]);
+    }
+    return cues;
+  }
+
+  function setCaptionMode(current) {
+    for (const [language, track] of current.tracks) {
+      track.mode = current.enabledCaptions.includes(language) && current.captionLang === language ? "showing" : "disabled";
+    }
+    if (current.captions) current.captions.value = current.enabledCaptions.includes(current.captionLang) ? current.captionLang : "off";
+  }
+
+  function applyCaptions(current, captions) {
+    current.enabledCaptions = [];
+    for (const track of current.tracks.values()) {
+      track.mode = "hidden";
+      for (const cue of Array.from(track.cues || [])) track.removeCue(cue);
+      track.mode = "disabled";
+    }
+    if (!current.variant || !current.captions) return;
+    const Cue = window.VTTCue || window.WebKitVTTCue;
+    for (const language of current.subtitleLanguages) {
+      const cues = captionCues(captions?.[language]);
+      if (!cues.length || !Cue || typeof current.video.addTextTrack !== "function") continue;
+      try {
+        const track = current.tracks.get(language) || current.video.addTextTrack("subtitles", languages[language], language);
+        current.tracks.set(language, track);
+        track.mode = "hidden";
+        for (const cue of cues) track.addCue(new Cue(...cue));
+        current.enabledCaptions.push(language);
+      } catch (_) { /* Unsupported native text tracks must not prevent video playback. */ }
+    }
+    const options = current.enabledCaptions.length ? [["off", "关闭"], ...current.enabledCaptions.map((key) => [key, languages[key]])] :
+      [["off", current.subtitleLanguages.length ? "当前不可用" : "未发布"]];
+    choices(current.captions, options, current.enabledCaptions.includes(current.captionLang) ? current.captionLang : "off");
+    setCaptionMode(current);
+  }
+
+  function syncFullscreen(current) {
+    const filled = current.player.classList.contains("player-expanded");
+    const fullscreen = document.fullscreenElement === current.player || document.webkitFullscreenElement === current.player;
+    current.fullscreen.textContent = filled ? "退出放大" : fullscreen || current.video.webkitDisplayingFullscreen ? "退出全屏" : "全屏";
+  }
+
+  async function toggleFullscreen(current) {
+    const { player, video } = current;
+    try {
+      if (player.classList.contains("player-expanded")) {
+        player.classList.remove("player-expanded");
+        return;
+      }
+      const nativeElement = document.fullscreenElement || document.webkitFullscreenElement;
+      if (nativeElement === player) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        if (exit) await exit.call(document);
+        return;
+      }
+      if (video.webkitDisplayingFullscreen && typeof video.webkitExitFullscreen === "function") {
+        video.webkitExitFullscreen();
+        return;
+      }
+      const request = player.requestFullscreen || player.webkitRequestFullscreen;
+      if (request && document.fullscreenEnabled !== false) {
+        try { await request.call(player); return; } catch (_) { /* Use the iPhone media API or viewport fallback. */ }
+      }
+      if (typeof video.webkitEnterFullscreen === "function" && video.webkitSupportsFullscreen !== false) {
+        try { video.webkitEnterFullscreen(); return; } catch (_) { /* Not yet ready for native video fullscreen. */ }
+      }
+      player.classList.add("player-expanded");
+    } finally {
+      if (active === current) syncFullscreen(current);
+    }
+  }
+
   function stopPlayback() {
     if (!active) return;
     const current = active;
     active = null;
-    if (current.video) {
+    clearTimeout(current.deadline);
+    if (current.player) {
+      const fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
+      if (fullscreen === current.player) {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        try { if (exit) Promise.resolve(exit.call(document)).catch(() => {}); } catch (_) { /* already exiting */ }
+      }
+      if (current.video.webkitDisplayingFullscreen) {
+        try { current.video.webkitExitFullscreen?.(); } catch (_) { /* already exiting */ }
+      }
       current.video.pause();
       current.video.removeAttribute("src");
       current.video.load();
-      current.video.remove();
+      current.player.remove();
     }
     if (current.stop) current.stop.remove();
     current.button.disabled = false;
     current.status.textContent = "";
   }
 
+  function attemptPlay(current) {
+    const { video, media } = current;
+    const attempt = video.play();
+    if (attempt && typeof attempt.catch === "function") attempt.catch(() => {
+      if (active === current && current.media === media && !video.error && !current.swapping) {
+        current.status.textContent = "点击播放器中的播放按钮继续。";
+      }
+    });
+  }
+
+  function updateVariantControls(current) {
+    const busy = !!current.changing;
+    if (!current.variant) {
+      choices(current.quality, [["original", "原片"]], "original");
+      choices(current.audio, [["original", "中文（原片）"]], "original");
+      choices(current.captions, [["original", "原片内嵌中文"]], "original");
+      return;
+    }
+    const qualities = [...new Set(current.variants.map(({ quality }) => quality))];
+    const audios = ["zh", "en"].filter((key) => current.variants.some((variant) => variant.audio === key));
+    choices(current.quality, qualities.map((quality) => [quality, `${quality}p`]), current.variant.quality, busy);
+    choices(current.audio, audios.map((audio) => [audio, languages[audio]]), current.variant.audio, busy);
+  }
+
+  function checkedMedia(entry, variant, reply) {
+    const base = mediaPrefix + entry.id;
+    const expected = variant ? `${base}/${variant.quality}-${variant.audio}` : base;
+    if (!reply || reply.url !== expected) throw new Error("无效的播放地址。");
+    return { url: reply.url, captions: reply.captions };
+  }
+
+  function completeSwap(current) {
+    if (!current.swapping) return;
+    const { time, resume, restored } = current.swapping;
+    current.swapping = null;
+    clearTimeout(current.deadline);
+    current.changing = false;
+    current.video.playbackRate = current.rate;
+    const duration = current.video.duration;
+    try { if (time > 0) current.video.currentTime = Number.isFinite(duration) ? Math.min(time, duration) : time; } catch (_) { /* not seekable */ }
+    updateVariantControls(current);
+    current.status.textContent = restored ? "切换失败，已恢复先前版本。" : "";
+    if (resume) attemptPlay(current);
+  }
+
+  function setSource(current, url) {
+    // Removing the old resource before installing the new one avoids overlapping Range streams.
+    current.video.pause();
+    current.video.removeAttribute("src");
+    current.video.load();
+    current.video.src = url;
+  }
+
+  function failSource(current) {
+    if (active !== current) return;
+    if (current.swapping && !current.swapping.restored) {
+      clearTimeout(current.deadline);
+      const { previous, time, resume } = current.swapping;
+      current.swapping = { time, resume, restored: true };
+      current.variant = previous.variant;
+      current.media = previous.media;
+      updateVariantControls(current);
+      applyCaptions(current, current.media.captions);
+      current.status.textContent = "切换失败，正在恢复先前版本…";
+      setSource(current, current.media.url);
+      current.deadline = setTimeout(() => failSource(current), 12000);
+      return;
+    }
+    const { status } = current;
+    stopPlayback();
+    status.textContent = "视频暂时无法播放；可能播放名额已满、连接中断或权限过期，请重新打开播放器。";
+  }
+
+  async function switchVariant(current, variant) {
+    if (!variant || current.changing || variant === current.variant) return;
+    current.changing = true;
+    updateVariantControls(current);
+    current.status.textContent = "正在获取该版本…";
+    try {
+      const media = checkedMedia(current.entry, variant, await send("play", current.entry.id, variant));
+      if (active !== current) return;
+      const video = current.video;
+      current.swapping = {
+        previous: { variant: current.variant, media: current.media },
+        time: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+        resume: !video.paused && !video.ended,
+      };
+      current.variant = variant;
+      current.media = media;
+      updateVariantControls(current);
+      applyCaptions(current, media.captions);
+      current.status.textContent = "正在切换版本…";
+      video.preload = "metadata";
+      setSource(current, media.url);
+      current.deadline = setTimeout(() => failSource(current), 12000);
+    } catch (problem) {
+      if (active !== current) return;
+      if (current.swapping) { failSource(current); return; }
+      current.changing = false;
+      updateVariantControls(current);
+      current.status.textContent = problem.message || "暂时无法切换，仍为先前版本。";
+    }
+  }
+
+  function mountPlayer(current, article, actions) {
+    const video = node("video");
+    const player = node("div", undefined, "player");
+    const options = node("div", undefined, "player-options");
+    const stop = action("关闭播放器", () => { stopPlayback(); current.button.focus(); });
+    const fullscreen = action("全屏", () => {
+      toggleFullscreen(current).catch(() => { current.status.textContent = "此设备暂不能切换全屏。"; });
+    });
+    video.setAttribute("aria-label", current.entry.title);
+    video.setAttribute("playsinline", "");
+    video.controls = true;
+    video.preload = "none";
+    Object.assign(current, { stop, video, player, fullscreen });
+    current.quality = selectControl(options, "清晰度", (quality) => {
+      switchVariant(current, selectVariant(current.variants, Number(quality), current.variant?.audio || null));
+    });
+    const speed = selectControl(options, "倍速", (value) => {
+      current.rate = Number(value);
+      current.video.playbackRate = current.rate;
+    });
+    choices(speed, [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => [rate, `${rate}×`]), 1);
+    current.captions = selectControl(options, "字幕", (language) => {
+      current.captionLang = language;
+      setCaptionMode(current);
+    });
+    current.audio = selectControl(options, "语音", (language) => {
+      const choices = current.variants.filter((variant) => variant.audio === language);
+      switchVariant(current, selectVariant(choices, current.variant?.quality || null, language));
+    });
+    options.append(fullscreen);
+    player.append(video, options);
+    actions.insertBefore(stop, current.status);
+    article.append(player);
+    updateVariantControls(current);
+    applyCaptions(current, current.media.captions);
+    video.addEventListener("error", () => { if (video.error) failSource(current); });
+    video.addEventListener("loadedmetadata", () => { if (active === current) completeSwap(current); });
+    video.addEventListener("playing", () => {
+      if (active === current && !current.status.textContent.startsWith("切换失败")) current.status.textContent = "";
+    });
+    video.addEventListener("webkitbeginfullscreen", () => syncFullscreen(current));
+    video.addEventListener("webkitendfullscreen", () => syncFullscreen(current));
+    video.addEventListener("ratechange", () => {
+      if (active !== current || current.changing) return;
+      current.rate = video.playbackRate;
+      if ([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].includes(current.rate)) speed.value = String(current.rate);
+    });
+    video.src = current.media.url;
+    current.status.textContent = "";
+    attemptPlay(current);
+  }
+
   async function play(entry, article, actions, button, status) {
     stopPlayback();
-    const current = { button, status };
+    const variants = pickVariants(entry.variants);
+    const variant = selectVariant(variants, 1080, "zh");
+    const subtitleLanguages = Array.isArray(entry.subtitles) ? [...new Set(entry.subtitles.filter(allowedLanguage))] : [];
+    const current = { entry, button, status, variant, variants, rate: 1, tracks: new Map(), captionLang: "off", subtitleLanguages };
     active = current;
     button.disabled = true;
     status.textContent = "正在取得播放权限…";
     try {
-      const { url } = await send("play", entry.id);
-      if (active !== current) return;
-      if (url !== `/api/workshop/videos/media/${entry.id}`) throw new Error("无效的播放地址。");
-      const video = node("video");
-      const stop = node("button", "关闭播放器");
-      stop.type = "button";
-      video.setAttribute("aria-label", entry.title);
-      video.setAttribute("playsinline", "");
-      video.controls = true;
-      video.preload = "none";
-      current.stop = stop;
-      current.video = video;
-      actions.insertBefore(stop, status);
-      article.append(video);
-      stop.addEventListener("click", () => { stopPlayback(); button.focus(); });
-      video.addEventListener("error", () => {
-        if (active !== current || !video.error) return;
-        stopPlayback();
-        status.textContent = "视频暂时无法播放。可能播放名额已满、连接中断或权限过期，请稍后重试。";
-      });
-      video.src = url;
-      status.textContent = "";
-      // Some mobile wrappers require a separate tap on the native play control.
-      const attempt = video.play();
-      if (attempt && typeof attempt.catch === "function") attempt.catch(() => {
-        if (active === current && !video.error) status.textContent = "点击播放器中的播放按钮继续。";
-      });
-      video.addEventListener("playing", () => { if (active === current) status.textContent = ""; });
+      current.media = checkedMedia(entry, variant, await send("play", entry.id, variant));
+      if (active === current) mountPlayer(current, article, actions);
     } catch (problem) {
       if (active !== current) return;
       stopPlayback();
@@ -124,34 +408,50 @@
       article.append(details);
     }
     const actions = node("div", undefined, "entry-actions");
-    const button = node("button", "播放 1080p");
-    button.type = "button";
     const status = node("span", undefined, "entry-status");
     status.setAttribute("role", "status");
-    button.addEventListener("click", () => play(entry, article, actions, button, status));
+    const button = action("播放视频", () => play(entry, article, actions, button, status));
     actions.append(button, status);
     article.append(actions);
-    return article;
+    return { article, button };
   }
 
+  document.addEventListener("fullscreenchange", () => { if (active?.player) syncFullscreen(active); });
+  document.addEventListener("webkitfullscreenchange", () => { if (active?.player) syncFullscreen(active); });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && active?.player?.classList.contains("player-expanded")) toggleFullscreen(active).catch(() => {});
+  });
   window.addEventListener("pagehide", stopPlayback);
   if (direct) {
     titleStatus.textContent = "请先登录 Labdesk，然后从「Harness 平台 → 创意工坊」打开本页。";
     return;
   }
-  send("catalog").then(({ enabled, items }) => {
+  send("catalog").then(({ enabled, items, dailyMatch }) => {
     if (!enabled) {
-      titleStatus.textContent = "日报视频暂未开放。";
+      titleStatus.textContent = "表征科普视频暂未开放。";
       return;
     }
-    const entries = Array.isArray(items) ? items.filter((entry) => entry && idPattern.test(entry.id)) : [];
+    const entries = Array.isArray(items) ? items.filter((entry) => entry && typeof entry.id === "string" && idPattern.test(entry.id)) : [];
     if (!entries.length) {
-      titleStatus.textContent = "暂无已发布的日报视频。";
+      titleStatus.textContent = "暂无已发布的表征科普视频。";
       return;
     }
     const fragment = document.createDocumentFragment();
-    entries.forEach((entry) => fragment.append(card(entry)));
+    const matchBar = document.getElementById("daily-match");
+    const linkedId = /^\d{4}-\d{2}-\d{2}$/.test(dailyMatch?.reportDate) ? dailyMatch.videoId : null;
+    for (const entry of entries) {
+      const { article, button } = card(entry);
+      fragment.append(article);
+      if (matchBar && entry.id === linkedId && matchBar.hidden) {
+        const jump = action(`今日对应（${dailyMatch.reportDate}） · ${entry.title}`, () => {
+          article.scrollIntoView({ block: "start" });
+          button.focus({ preventScroll: true });
+        });
+        matchBar.append(jump);
+        matchBar.hidden = false;
+      }
+    }
     catalog.append(fragment);
-    titleStatus.textContent = `共 ${entries.length} 条日报视频`;
-  }).catch((problem) => { titleStatus.textContent = problem.message || "暂时无法读取日报视频目录。"; });
+    titleStatus.textContent = `共 ${entries.length} 条表征科普视频`;
+  }).catch((problem) => { titleStatus.textContent = problem.message || "暂时无法读取表征科普视频目录。"; });
 })();

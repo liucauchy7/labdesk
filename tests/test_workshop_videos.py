@@ -4,6 +4,7 @@ import unittest
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -87,10 +88,21 @@ class WorkshopVideoTests(unittest.TestCase):
         with self.open_request(method, path, headers, body) as response:
             return response.status, response.headers, response.read()
 
-    def play(self, id=None, headers=None):
+    def play(self, id=None, headers=None, **edition):
         return self.request("POST", server.WORKSHOP_VIDEO_API + "/play",
                             {**self.auth, "Content-Type": "application/json", **(headers or {})},
-                            json.dumps({"id": self.id if id is None else id}))
+                            json.dumps({"id": self.id if id is None else id, **edition}))
+
+    def make_edition(self):
+        folder = self.catalog_dir / "editions" / self.id
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text(json.dumps({
+            "variants": ["1080-zh", "720-en", "720-zh"], "subtitles": ["zh", "en"]}), encoding="utf-8")
+        (folder / "1080-zh.mp4").write_bytes(b"chinese1080")
+        (folder / "720-en.mp4").write_bytes(b"english720")
+        for code, text in (("en", "Read the peak."), ("zh", "读出峰位。")):
+            (folder / (code + ".vtt")).write_text(f"WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n{text}\n", encoding="utf-8")
+        return folder
 
     def ticket(self):
         status, headers, data = self.play(headers={"Origin": f"http://127.0.0.1:{self.port}", "Sec-Fetch-Site": "same-origin"})
@@ -117,14 +129,36 @@ class WorkshopVideoTests(unittest.TestCase):
         self.assertNotIn("url", entry)
         self.assertNotIn(".mp4", raw.decode())
 
+    def test_daily_match_is_private_same_day_and_points_to_a_visible_item(self):
+        route = server.WORKSHOP_VIDEO_API
+        path = self.catalog_dir / "daily-match.json"
+        today = datetime.now(timezone(timedelta(hours=8))).date()
+        match = {"reportDate": today.isoformat(), "videoId": self.other_id}
+        path.write_text(json.dumps(match), encoding="utf-8")
+        self.assertEqual(self.request("GET", route)[0], 401)
+        status, headers, raw = self.request("GET", route, self.auth)
+        self.assertEqual(status, 200)
+        payload = json.loads(raw)
+        self.assertEqual(payload["dailyMatch"], match)
+        self.assertEqual([row["id"] for row in payload["items"]], [self.id, self.other_id])
+        self.assertNotIn("Set-Cookie", headers)
+        for bad in ({**match, "reportDate": (today - timedelta(days=1)).isoformat()},
+                    {**match, "videoId": "unpublished"}, {**match, "videoId": None},
+                    {**match, "extra": "x"}, "x" * 1200):
+            path.write_text(json.dumps(bad), encoding="utf-8")
+            status, _, raw = self.request("GET", route, self.auth)
+            self.assertEqual(status, 200)
+            self.assertNotIn("dailyMatch", json.loads(raw))
+
     def test_static_page_and_state_do_not_read_catalog(self):
-        with patch.object(server, "workshop_video_catalog", side_effect=AssertionError("not hot path")):
+        with patch.multiple(server, workshop_video_catalog=lambda: self.fail("catalog on hot path"),
+                            workshop_daily_match=lambda _: self.fail("daily match on hot path")):
             status, headers, page = self.request("GET", "/")
             self.assertEqual(status, 200)
             self.assertNotIn(b"daily-videos.html", page)
             status, headers, raw = self.request("GET", "/api/state", self.auth)
             self.assertEqual(status, 200)
-            self.assertIn({"id": "daily-videos", "title": "日报视频", "author": "Cauchy",
+            self.assertIn({"id": "daily-videos", "title": "表征科普视频", "author": "Cauchy",
                            "desc": "按日报日期倒序查看视频和原文链接。", "url": server.WORKSHOP_VIDEO_PAGE},
                           json.loads(raw)["workshop"])
             self.assertEqual(self.request("GET", "/api/state", {**self.auth, "If-None-Match": headers["ETag"]})[0], 304)
@@ -209,6 +243,47 @@ class WorkshopVideoTests(unittest.TestCase):
         catalog.unlink()
         catalog.symlink_to(outside)
         self.assertEqual(self.request("GET", server.WORKSHOP_VIDEO_API, self.auth)[0], 503)
+
+    def test_editions_are_private_independent_and_only_advertise_real_files(self):
+        self.make_edition()
+        status, _, raw = self.request("GET", server.WORKSHOP_VIDEO_API, self.auth)
+        entry = json.loads(raw)["items"][0]
+        self.assertEqual(status, 200)
+        self.assertEqual(entry["variants"], [{"quality": 1080, "audio": "zh"}, {"quality": 720, "audio": "en"}])
+        self.assertEqual(entry["subtitles"], ["zh", "en"])
+        self.assertNotIn(b"WEBVTT", raw)
+        self.assertEqual(self.play(quality="720", audio="en")[0], 400)
+        self.assertEqual(self.play(quality=720, audio="es")[0], 400)
+        self.assertEqual(self.play(quality=720, audio="zh")[0], 404)
+        status, headers, raw = self.play(quality=720, audio="en")
+        self.assertEqual(status, 200)
+        result = json.loads(raw)
+        url = result["url"]
+        self.assertEqual(url, server.WORKSHOP_VIDEO_STREAM + self.id + "/720-en")
+        self.assertIn("Read the peak.", result["captions"]["en"])
+        self.assertIn("读出峰位。", result["captions"]["zh"])
+        self.assertIn(f"Path={url};", headers["Set-Cookie"])
+        self.assertIn("Secure; HttpOnly; SameSite=Strict", headers["Set-Cookie"])
+        edition = headers["Set-Cookie"].split(";", 1)[0]
+        base_url, base_headers = self.ticket()
+        cookie = {"Cookie": base_headers["Cookie"] + "; " + edition}
+        self.assertEqual(self.request("HEAD", url)[0], 403)
+        self.assertEqual(self.request("HEAD", url, base_headers)[0], 403)
+        self.assertEqual(self.request("HEAD", url.replace("720-en", "1080-zh"), cookie)[0], 403)
+        self.assertEqual(self.request("HEAD", base_url, {"Cookie": edition})[0], 403)
+        self.assertEqual(self.request("HEAD", base_url, cookie)[0], 200)
+        status, response, data = self.request("GET", url, {**cookie, "Range": "bytes=0-6"})
+        self.assertEqual((status, response["Content-Type"], data), (206, "video/mp4", b"english"))
+
+    def test_edition_symlinks_and_invalid_manifest_do_not_break_original(self):
+        folder = self.make_edition()
+        media = folder / "720-en.mp4"
+        media.unlink()
+        media.symlink_to(self.media / (self.id + ".mp4"))
+        self.assertEqual(self.play(quality=720, audio="en")[0], 404)
+        (folder / "manifest.json").write_text('{not json', encoding="utf-8")
+        self.assertEqual(self.play()[0], 200)
+        self.assertEqual(self.play(quality=1080, audio="zh")[0], 404)
 
     def test_stream_is_paced_and_excess_concurrency_stays_out_of_state(self):
         url, headers = self.ticket()

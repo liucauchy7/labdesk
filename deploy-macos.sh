@@ -6,6 +6,13 @@ deploy_root="/Users/cauchyliu/Library/Application Support/NingLab/LabDesk"
 runtime="$deploy_root/runtime"
 data="$deploy_root/data"
 
+# Catch a stale server.py before rsync and the launchd restart can hide the live video editions.
+if [[ ! -f "$app_source/tests/test_workshop_videos.py" ]]; then
+  print -u2 'Workshop API regression tests are missing; deployment stopped.'
+  exit 1
+fi
+(cd "$app_source" && python3 -B -m unittest discover -s tests -p test_workshop_videos.py)
+
 mkdir -p "$runtime/public" "$runtime/android/dist" "$deploy_root/outputs" "$data"
 rsync -a --delete "$app_source/public/" "$runtime/public/"
 rsync -a "$app_source/android/dist/" "$runtime/android/dist/"

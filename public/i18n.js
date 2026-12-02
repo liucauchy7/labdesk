@@ -412,6 +412,13 @@ const LABDESK_EN = {
   "第一作者": "First author",
   "多个用顿号或逗号分隔，同样可以点击筛选。": "Separate with commas; also clickable filters.",
   "期刊": "Journal",
+  "SI 待补充": "SI missing",
+  "SI（补充材料）": "SI (supporting info)",
+  "未标记": "Unmarked",
+  "待补充": "Missing",
+  "已有": "Available",
+  "只有正文、没有 SI 的标「待补充」，卡片上会显示黄色角标。": "Mark “missing” when only the main text is available; the card then shows an amber badge.",
+  "这篇没有 SI 附件，结果部分只能依赖正文": "No SI file for this paper; results rely on the main text only",
   "年份": "Year",
   "带隙 (eV)": "Bandgap (eV)",
   "一行一步，统一写成「步骤名称：说明」。工艺参数直接写在说明里（如「转速 4000 rpm、时间 30 s、退火 120 ℃ 10 min」），不要贴 JSON；这样每个体系的格式都一致，也便于横向比较。":

@@ -181,6 +181,9 @@ WORKSHOP_VIDEO_SIGNING_KEY = secrets.token_bytes(32)
 WORKSHOP_VIDEO_TTL = 15 * 60
 WORKSHOP_VIDEO_MAX_CATALOG = 1024 * 1024
 WORKSHOP_VIDEO_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+WORKSHOP_VIDEO_VARIANT = re.compile(r"(1080|720)-(zh|en)")
+WORKSHOP_VIDEO_CAPTION_MAX = 96 * 1024
+WORKSHOP_VIDEO_CATALOG_NAME = "表征科普视频"
 WORKSHOP_VIDEO_SLOTS = threading.BoundedSemaphore(2)
 WORKSHOP_VIDEO_RATE = 144 * 1024  # bytes/sec per stream; ~2.36 Mbit/s combined
 WORKSHOP_VIDEO_CHUNK = 16 * 1024
@@ -204,7 +207,7 @@ WORKSHOP = [
     },
     {
         "id": "daily-videos",
-        "title": "日报视频",
+        "title": "表征科普视频",
         "author": "Cauchy",
         "desc": "按日报日期倒序查看视频和原文链接。",
         "url": WORKSHOP_VIDEO_PAGE,
@@ -403,7 +406,64 @@ def workshop_media_path(video_id):
     return path
 
 
-def workshop_video_catalog(only_id=None):
+def workshop_edition_dir(video_id):
+    if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id):
+        raise FileNotFoundError
+    path = STORAGE / "workshop-videos" / "editions" / video_id
+    if path.resolve() != path:
+        raise FileNotFoundError
+    return path
+
+
+def workshop_read_file(path, limit):
+    if path.resolve() != path:
+        raise FileNotFoundError
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+            raise ValueError("Invalid edition metadata file")
+        data = source.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Edition metadata exceeds limit")
+    return data
+
+
+def workshop_video_editions(video_id):
+    """The manifest is installed last; existing burned-in media remains independent."""
+    try:
+        folder = workshop_edition_dir(video_id)
+        spec = json.loads(workshop_read_file(folder / "manifest.json", 4096))
+        if not isinstance(spec, dict) or set(spec) != {"variants", "subtitles"}:
+            return [], []
+        variants, subtitles = spec["variants"], spec["subtitles"]
+        if not isinstance(variants, list) or not isinstance(subtitles, list):
+            return [], []
+        if not all(isinstance(v, str) and WORKSHOP_VIDEO_VARIANT.fullmatch(v) for v in variants):
+            return [], []
+        if not all(isinstance(v, str) and v in ("zh", "en") for v in subtitles):
+            return [], []
+
+        def available(name, max_size=None):
+            path = folder / name
+            try:
+                info = path.lstat()
+            except OSError:
+                return False
+            return (path.resolve() == path and stat.S_ISREG(info.st_mode) and
+                    0 < info.st_size and (max_size is None or info.st_size <= max_size))
+
+        qualities = [key for key in ("1080-zh", "1080-en", "720-zh", "720-en")
+                     if key in variants and available(key + ".mp4")]
+        languages = [code for code in ("zh", "en")
+                     if code in subtitles and available(code + ".vtt", WORKSHOP_VIDEO_CAPTION_MAX)]
+        return qualities, languages
+    except (OSError, RuntimeError, ValueError):
+        # A missing or damaged supplement never hides the published original.
+        return [], []
+
+
+def workshop_video_catalog(only_id=None, *, include_editions=True):
     """Read the bounded, separately published manifest; never on /api/state."""
     if not WORKSHOP_VIDEO_ENABLED:
         return []
@@ -459,9 +519,30 @@ def workshop_video_catalog(only_id=None):
         duration = row.get("durationSeconds")
         if type(duration) is int and 0 < duration <= 86400:
             entry["durationSeconds"] = duration
+        if include_editions:
+            variants, subtitles = workshop_video_editions(video_id)
+            if variants:
+                entry["variants"] = [{"quality": int(key.split("-")[0]), "audio": key.split("-")[1]}
+                                     for key in variants]
+                entry["subtitles"] = subtitles
         items.append(entry)
         seen.add(video_id)
     return sorted(items, key=lambda item: (item["reportDate"], item["id"]), reverse=True)
+
+
+def workshop_daily_match(rows):
+    """Expose only today's published match; missing sidecar must not block playback."""
+    path = STORAGE / "workshop-videos" / "daily-match.json"
+    try:
+        today = datetime.now(timezone(timedelta(hours=8))).date().isoformat()
+        match = json.loads(workshop_read_file(path, 1024))
+        if (not isinstance(match, dict) or set(match) != {"reportDate", "videoId"}
+                or match["reportDate"] != today or not isinstance(match["videoId"], str)
+                or not any(item["id"] == match["videoId"] for item in rows)):
+            return None
+        return match
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def workshop_video_ticket(video_id, expires):
@@ -842,6 +923,71 @@ def salvage_json_array(text):
     return []
 
 
+LITERATURE_LANGUAGE_RULES = {
+    "zh": "summary 与 fabrication 用中文写；title 保留原文。",
+    "en": "summary and fabrication must be written in English; keep the original title.",
+    "both": "summary 先用中文写 200-300 字，再换行附一段 80-120 词的英文摘要；fabrication 用中文。",
+}
+
+
+def literature_prompt(text, language="zh"):
+    rule = LITERATURE_LANGUAGE_RULES.get(language, LITERATURE_LANGUAGE_RULES["zh"])
+    return (
+        "你是文献信息抽取助手。阅读下面论文的开头与实验方法部分，只输出一个 JSON 对象（不要代码块、不要解释）。\n"
+        "字段：title 标题原文；journal 期刊；year 年份整数；doi DOI；first_author 第一作者；"
+        "corresponding 通讯作者（顿号分隔，最多 4 人）；system 材料方向（只能取 sn-pb、pb-gap、sn-only、pbs-qd、wide-gap、other 之一）；"
+        "study_object 研究对象（如 Sn-Pb 单结、叠层顶电池）；bandgap 带隙数值或 null；"
+        "methods 方法标签数组（如 [\"反溶剂\",\"界面钝化\"]）；keywords 关键词数组（3-6 个）；"
+        "summary 分析结论 80-150 字，只写：针对什么问题、用了什么方法、结果如何；"
+        "hasProcedure 布尔值：正文是否给出了可复用的器件制备步骤；"
+        "fabrication 器件制备流程，输出字符串数组，最多 8 步，每步不超过 20 个词，格式「步骤名称：说明」，不要 JSON。\n"
+        "若正文没有可复用的制备步骤（例如综述、模拟、表征类论文），hasProcedure 设为 false 且 fabrication 输出空数组，"
+        "summary 只写分析结论，绝不编造步骤。\n"
+        "语言要求：" + rule + "\n"
+        "材料方向判定：吸收层是 Sn-Pb 混合（含 Sn-Pb 叠层顶电池）→ sn-pb；纯 Pb 常规带隙 → pb-gap；纯 Sn → sn-only；"
+        "PbS 量子点 → pbs-qd；带隙 ≥1.6 eV 的宽禁带 → wide-gap；无法判断才用 other。\n\n"
+        "论文内容：\n" + text
+    )
+
+
+def normalize_literature_result(fields):
+    system = clean_text(fields.get("system"), 40)
+    blob = " ".join(str(fields.get(key, "")) for key in ("title", "study_object", "summary", "keywords"))
+    if system not in SYSTEM_NAMES:
+        system = ""
+    if re.search(r"Sn[- ]?Pb|锡铅", blob, re.IGNORECASE):
+        system = "sn-pb"
+    elif system == "pb-gap" and re.search(r"Sn[- ]only|纯锡|Sn-?based", blob, re.IGNORECASE):
+        system = "sn-only"
+    raw_fabrication = fields.get("fabrication")
+    if isinstance(raw_fabrication, list):
+        raw_fabrication = "\n".join(str(step).strip() for step in raw_fabrication if str(step).strip())
+    has_procedure = fields.get("hasProcedure")
+    if isinstance(has_procedure, str):
+        has_procedure = has_procedure.strip().lower() in ("true", "yes", "1")
+    fabrication = clean_text(raw_fabrication, 8000) if has_procedure is not False else ""
+    if fabrication and "\n" not in fabrication:
+        parts = [part.strip(" 。.;；") for part in re.split(r"[；;]", fabrication) if part.strip(" 。.;；")]
+        if len(parts) > 1:
+            fabrication = "\n".join(parts)
+    return {
+        "title": clean_text(fields.get("title"), 200),
+        "journal": clean_text(fields.get("journal"), 200),
+        "doi": clean_text(fields.get("doi"), 200),
+        "first_author": clean_text(fields.get("first_author"), 100),
+        "corresponding": clean_text(fields.get("corresponding"), 300),
+        "study_object": clean_text(fields.get("study_object"), 100),
+        "summary": clean_text(fields.get("summary"), 4000),
+        "methods": "、".join(normalize_terms(fields.get("methods")))[:300],
+        "keywords": "、".join(normalize_terms(fields.get("keywords")))[:200],
+        "fabrication": fabrication,
+        "hasProcedure": bool(fabrication),
+        "system": system if system in SYSTEM_NAMES else "",
+        "bandgap": fields.get("bandgap"),
+        "year": fields.get("year"),
+    }
+
+
 def parse_json_object(text):
     raw = str(text or "").strip()
     if raw.startswith("```"):
@@ -1184,9 +1330,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             rows = workshop_video_catalog()
         except (OSError, RuntimeError, ValueError):
-            self.send_json(503, {"error": "暂时无法读取日报视频目录。"})
+            self.send_json(503, {"error": "暂时无法读取表征科普视频目录。"})
             return
-        self.send_json(200, {"enabled": WORKSHOP_VIDEO_ENABLED, "items": rows})
+        body = {"enabled": WORKSHOP_VIDEO_ENABLED, "items": rows}
+        match = workshop_daily_match(rows) if rows else None
+        if match is not None:
+            body["dailyMatch"] = match
+        self.send_json(200, body)
 
     def workshop_video_play(self):
         # An explicit Bearer is required before this handler. Reject cross-origin
@@ -1196,10 +1346,10 @@ class Handler(BaseHTTPRequestHandler):
         loopback = re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", host)
         allowed_origin = origin in ("https://app.nzjlab.cn",) or bool(loopback and origin == "http://" + host)
         if (origin and not allowed_origin) or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
-            self.send_json(403, {"error": "请从已登录的工作台打开日报视频。"})
+            self.send_json(403, {"error": "请从已登录的工作台打开表征科普视频。"})
             return
         if not WORKSHOP_VIDEO_ENABLED:
-            self.send_json(403, {"error": "日报视频已暂停。"})
+            self.send_json(403, {"error": "表征科普视频已暂停。"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -1209,25 +1359,51 @@ class Handler(BaseHTTPRequestHandler):
             video_id = body.get("id") if isinstance(body, dict) else None
             if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id):
                 raise ValueError
+            variant = None
+            if "quality" in body or "audio" in body:
+                quality, audio = body.get("quality"), body.get("audio")
+                if type(quality) is not int or quality not in (720, 1080) or audio not in ("zh", "en"):
+                    raise ValueError
+                variant = f"{quality}-{audio}"
         except ValueError:
             self.send_json(400, {"error": "无效的视频请求。"})
             return
         try:
-            found = workshop_video_catalog(video_id)
+            found = workshop_video_catalog(video_id, include_editions=False)
         except (OSError, RuntimeError, ValueError):
-            self.send_json(503, {"error": "暂时无法读取日报视频目录。"})
+            self.send_json(503, {"error": f"暂时无法读取{WORKSHOP_VIDEO_CATALOG_NAME}目录。"})
             return
         if not found:
-            self.send_json(404, {"error": "这条日报视频尚未发布。"})
+            self.send_json(404, {"error": "这期视频尚未发布。"})
             return
-        # The media representation is MP4, but a cacheable file extension on
-        # the request URL allows the CDN to rewrite the browser cache lifetime.
-        media_url = WORKSHOP_VIDEO_STREAM + video_id
+        media_key = video_id
+        cookie_name = WORKSHOP_VIDEO_COOKIE
+        response = {}
+        if variant is not None:
+            variants, languages = workshop_video_editions(video_id)
+            if variant not in variants:
+                self.send_json(404, {"error": "该清晰度与旁白组合尚未发布。"})
+                return
+            media_key += "/" + variant
+            cookie_name += "-Edition"
+            captions = {}
+            for code in languages:
+                try:
+                    text = workshop_read_file(workshop_edition_dir(video_id) / (code + ".vtt"),
+                                              WORKSHOP_VIDEO_CAPTION_MAX).decode("utf-8-sig")
+                    if text.startswith(("WEBVTT\n", "WEBVTT\r\n")):
+                        captions[code] = text
+                except (OSError, RuntimeError, ValueError):
+                    continue
+            response["captions"] = captions
+        # Keep the request URL extensionless so the CDN cannot rewrite MP4 caching.
+        media_url = WORKSHOP_VIDEO_STREAM + media_key
         expires = int(time.time()) + WORKSHOP_VIDEO_TTL
-        ticket = workshop_video_ticket(video_id, expires)
-        cookie = (f"{WORKSHOP_VIDEO_COOKIE}={ticket}; Path={media_url}; Max-Age={WORKSHOP_VIDEO_TTL}; "
+        ticket = workshop_video_ticket(media_key, expires)
+        cookie = (f"{cookie_name}={ticket}; Path={media_url}; Max-Age={WORKSHOP_VIDEO_TTL}; "
                   "Secure; HttpOnly; SameSite=Strict")
-        self.send_json(200, {"url": media_url}, {"Set-Cookie": cookie})
+        response["url"] = media_url
+        self.send_json(200, response, {"Set-Cookie": cookie})
 
     def workshop_video_stream(self, url_path, head_only=False):
         def respond(status, length=0, more=None):
@@ -1242,8 +1418,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(name, value)
             self.end_headers()
 
-        video_id = url_path[len(WORKSHOP_VIDEO_STREAM):]
-        if not WORKSHOP_VIDEO_ID.fullmatch(video_id):
+        media_key = url_path[len(WORKSHOP_VIDEO_STREAM):]
+        video_id, separator, variant = media_key.partition("/")
+        if not WORKSHOP_VIDEO_ID.fullmatch(video_id) or (separator and not WORKSHOP_VIDEO_VARIANT.fullmatch(variant)):
             respond(404)
             return
         if not WORKSHOP_VIDEO_ENABLED or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin":
@@ -1255,13 +1432,13 @@ class Handler(BaseHTTPRequestHandler):
         except CookieError:
             respond(403)
             return
-        cookie = jar.get(WORKSHOP_VIDEO_COOKIE)
+        cookie = jar.get(WORKSHOP_VIDEO_COOKIE + ("-Edition" if variant else ""))
         ticket = re.fullmatch(r"([0-9]{1,12})\.[0-9a-f]{64}", cookie.value) if cookie else None
         if not ticket:
             respond(403)
             return
         expires = int(ticket.group(1))
-        if expires <= time.time() or not hmac.compare_digest(ticket.group(0), workshop_video_ticket(video_id, expires)):
+        if expires <= time.time() or not hmac.compare_digest(ticket.group(0), workshop_video_ticket(media_key, expires)):
             respond(403)
             return
         if not WORKSHOP_VIDEO_SLOTS.acquire(blocking=False):
@@ -1269,7 +1446,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             try:
-                listed = workshop_video_catalog(video_id)
+                listed = workshop_video_catalog(video_id, include_editions=False)
             except (OSError, RuntimeError, ValueError):
                 respond(503)
                 return
@@ -1277,8 +1454,14 @@ class Handler(BaseHTTPRequestHandler):
                 respond(404)
                 return
             try:
+                if variant:
+                    if variant not in workshop_video_editions(video_id)[0]:
+                        raise FileNotFoundError
+                    path = workshop_edition_dir(video_id) / (variant + ".mp4")
+                else:
+                    path = workshop_media_path(video_id)
                 # O_NONBLOCK also avoids hanging if a local operator accidentally puts a FIFO here.
-                fd = os.open(workshop_media_path(video_id), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             except (OSError, RuntimeError, ValueError):
                 respond(404)
                 return
@@ -1663,6 +1846,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.save_literature(body)
             elif path == "/api/literature/extract":
                 self.extract_literature(body)
+            elif path == "/api/literature/analyze-text":
+                self.analyze_literature_text(body)
             elif path == "/api/literature/import":
                 self.import_literature(body)
             elif path == "/api/literature/translate":
@@ -2211,24 +2396,8 @@ class Handler(BaseHTTPRequestHandler):
         language = clean_text(body.get("language"), 8) or "zh"
         if language not in ("zh", "en", "both"):
             language = "zh"
-        language_rule = {
-            "zh": "summary 与 fabrication 用中文写；title 保留原文。",
-            "en": "summary and fabrication must be written in English; keep the original title.",
-            "both": "summary 先用中文写 200-300 字，再换行附一段 80-120 词的英文摘要；fabrication 用中文。",
-        }[language]
-        prompt = (
-            "你是文献信息抽取助手。阅读下面论文的开头与实验方法部分，只输出一个 JSON 对象（不要代码块、不要解释）。\n"
-            "字段：title 标题原文；journal 期刊；year 年份整数；doi DOI；first_author 第一作者；"
-            "corresponding 通讯作者（顿号分隔，最多 4 人）；system 材料方向（只能取 sn-pb、pb-gap、sn-only、pbs-qd、wide-gap、other 之一）；"
-            "study_object 研究对象（如 Sn-Pb 单结、叠层顶电池）；bandgap 带隙数值或 null；"
-            "methods 方法标签数组（如 [\"反溶剂\",\"界面钝化\"]）；keywords 关键词数组（3-6 个）；"
-            "summary 分析结论 80-150 字，只写：针对什么问题、用了什么方法、结果如何；"
-            "fabrication 器件制备流程，输出字符串数组，最多 8 步，每步不超过 20 个词，格式「步骤名称：说明」，不要 JSON。\n"
-            "语言要求：" + language_rule + "\n"
-                        "材料方向判定：吸收层是 Sn-Pb 混合（含 Sn-Pb 叠层顶电池）→ sn-pb；纯 Pb 常规带隙 → pb-gap；纯 Sn → sn-only；"
-            "PbS 量子点 → pbs-qd；带隙 ≥1.6 eV 的宽禁带 → wide-gap；无法判断才用 other。\n\n"
-"论文内容：\n" + text
-        )
+        language_rule = LITERATURE_LANGUAGE_RULES.get(language, LITERATURE_LANGUAGE_RULES["zh"])
+        prompt = literature_prompt(text, language)
         try:
             answer = llm_complete(
                 [{"role": "system", "content": "你只输出 JSON，不编造论文中不存在的结论。"},
@@ -2244,43 +2413,45 @@ class Handler(BaseHTTPRequestHandler):
         if not fields:
             self.send_json(502, {"error": "模型返回的内容不是有效 JSON，请重试。"})
             return
-        system = clean_text(fields.get("system"), 40)
-        blob = " ".join(str(fields.get(key, "")) for key in ("title", "study_object", "summary", "keywords"))
-        if system not in SYSTEM_NAMES:
-            system = ""
-        if re.search(r"Sn[- ]?Pb|锡铅", blob, re.IGNORECASE):
-            system = "sn-pb"
-        elif system == "pb-gap" and re.search(r"Sn[- ]?only|纯锡|Sn-?based", blob, re.IGNORECASE):
-            system = "sn-only"
-        raw_fabrication = fields.get("fabrication")
-        if isinstance(raw_fabrication, list):
-            raw_fabrication = "\n".join(str(step).strip() for step in raw_fabrication if str(step).strip())
-        fabrication = clean_text(raw_fabrication, 8000)
-        if fabrication and "\n" not in fabrication:
-            parts = [part.strip(" 。.;；") for part in re.split(r"[；;]", fabrication) if part.strip(" 。.;；")]
-            if len(parts) > 1:
-                fabrication = "\n".join(parts)
-        normalized = {
-            "title": clean_text(fields.get("title"), 200),
-            "journal": clean_text(fields.get("journal"), 200),
-            "doi": clean_text(fields.get("doi"), 200),
-            "first_author": clean_text(fields.get("first_author"), 100),
-            "corresponding": clean_text(fields.get("corresponding"), 300),
-            "study_object": clean_text(fields.get("study_object"), 100),
-            "summary": clean_text(fields.get("summary"), 4000),
-            "methods": "、".join(normalize_terms(fields.get("methods")))[:300],
-            "keywords": "、".join(normalize_terms(fields.get("keywords")))[:200],
-            "fabrication": fabrication,
-            "system": system if system in SYSTEM_NAMES else "",
-            "bandgap": fields.get("bandgap"),
-            "year": fields.get("year"),
-        }
+        normalized = normalize_literature_result(fields)
         self.send_json(200, {
             "fields": normalized,
             "pages": result.get("pages", 0),
             "chars": result.get("chars", 0),
             "truncated": bool(result.get("truncated")),
         })
+
+    def analyze_literature_text(self, body):
+        """Analyze plain text (already extracted from a PDF) without uploading the file."""
+        if not LLM_BASE_URL or not LLM_MODEL:
+            self.send_json(503, {"error": "模型还没有配置，无法自动分析。"})
+            return
+        text = clean_text(body.get("text"), 30000)
+        if len(text) < 400:
+            raise ValueError("正文太短，无法分析。")
+        language = clean_text(body.get("language"), 8) or "zh"
+        if language not in ("zh", "en", "both"):
+            language = "zh"
+        system_message = {"role": "system", "content": "你只输出一个 JSON 对象：不要 markdown 代码块，不要解释，不要思考过程。"}
+        fields = None
+        last_error = ""
+        for snippet in (text[:16000], text[:9000], text[:5000]):
+            try:
+                answer = llm_complete(
+                    [system_message, {"role": "user", "content": literature_prompt(snippet, language)}],
+                    max_tokens=2500, timeout=150, prefer="primary",
+                )
+            except Exception as exc:
+                last_error = str(exc)
+                continue
+            fields = parse_json_object(answer)
+            if fields:
+                break
+        if not fields:
+            print("Text analysis failed: %s" % last_error)
+            self.send_json(502, {"error": "模型返回的内容不是有效 JSON，请重试。"})
+            return
+        self.send_json(200, {"fields": normalize_literature_result(fields), "chars": len(text)})
 
     def literature_fields(self, body):
         system = clean_text(body.get("system"), 40)
@@ -2297,6 +2468,7 @@ class Handler(BaseHTTPRequestHandler):
             "methods": clean_text(body.get("methods"), 300),
             "journal": clean_text(body.get("journal"), 200),
             "study_object": clean_text(body.get("study_object"), 100),
+            "si": clean_text(body.get("si"), 20) if body.get("si") in ("pending", "have") else "",
         }
         try:
             extra["bandgap"] = float(body.get("bandgap")) if body.get("bandgap") not in (None, "") else None

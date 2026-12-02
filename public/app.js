@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.17";
+const APP_VERSION = "1.4.24";
 
 const state = {
   route: "overview",
@@ -521,6 +521,12 @@ function renderOverview() {
             <div class="assistant-actions"><small>${llm.configured ? (llm.remote ? "经中转调用，只发摘要" : "在 Mac Mini 本地处理") : "模型服务暂不可用"}</small><button class="button button-primary button-compact" type="submit" ${llm.configured ? "" : "disabled"}>分析 ${icon("arrow")}</button></div>
           </form>
           <div id="assistant-response"></div>
+        </section>
+        <section class="section-card section-card-pad" id="overview-workshop" aria-labelledby="overview-workshop-title">
+          <div class="card-heading"><h2 id="overview-workshop-title">创意工坊</h2></div>
+          <div class="supporting-action-list">
+            <button type="button" class="supporting-action" data-home-workshop data-open-workshop="/workshop/daily-videos.html" data-workshop-title="表征科普视频"><span class="action-icon">${icon("images")}</span><span><strong>表征科普视频</strong><small>按日报日期查看原创表征动画</small></span>${icon("arrow")}</button>
+          </div>
         </section>
       </div>
       <div class="ov-col">
@@ -1141,7 +1147,7 @@ function literatureCard(item) {
       ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}器件制备流程</summary><p class="lit-detail-text is-empty">展开后加载…</p></details>`
       : "";
   return `<article class="section-card lit-card" data-literature-id="${escapeHtml(item.id)}">
-    <div class="lit-head"><span class="system-badge">${escapeHtml(systemName(item.system))}</span><span class="lit-date">${formatDate(item.updatedAt || item.createdAt)}</span></div>
+    <div class="lit-head"><span class="system-badge">${escapeHtml(systemName(item.system))}</span>${item.si === "pending" ? `<span class="lit-si-badge" title="这篇没有 SI 附件，结果部分只能依赖正文">SI 待补充</span>` : ""}<span class="lit-date">${formatDate(item.updatedAt || item.createdAt)}</span></div>
     <h3>${escapeHtml(title)}</h3>
     ${meta ? `<p class="lit-meta">${escapeHtml(meta)}</p>` : ""}
     ${item.first_author || authors.length ? `<p class="lit-authors">${item.first_author ? `一作 ${escapeHtml(item.first_author)}` : ""}${item.first_author && authors.length ? " · " : ""}${authors.length ? `通讯 ${authors.map(litAuthorLink).join("、")}` : ""}</p>` : ""}
@@ -1214,11 +1220,20 @@ function literatureStats(items, matched) {
   const methods = new Map();
   const authors = new Map();
   const additives = new Map();
+  const journals = new Map();
   items.forEach((item) => {
     systems.add(item.system);
     litMethods(item).forEach((name) => methods.set(name, (methods.get(name) || 0) + 1));
     litAuthors(item).forEach((name) => authors.set(name, (authors.get(name) || 0) + 1));
     litAdditives(item).forEach((name) => additives.set(name, (additives.get(name) || 0) + 1));
+    const journal = String(item.journal || "").trim();
+    if (journal) {
+      const key = journal.toLowerCase();
+      const entry = journals.get(key) || { label: journal, count: 0, variants: new Map() };
+      entry.count += 1;
+      entry.variants.set(journal, (entry.variants.get(journal) || 0) + 1);
+      journals.set(key, entry);
+    }
   });
   const ranked = (map, count) => [...map.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
@@ -1227,6 +1242,17 @@ function literatureStats(items, matched) {
   const methodEntries = ranked(methods, 60).filter((entry) => entry.key !== "其他");
   const authorEntries = ranked(authors, 40);
   const additiveEntries = ranked(additives, 40);
+  const journalEntries = [...journals.values()]
+    .map((entry) => ({
+      key: entry.label,
+      label: [...entry.variants.entries()].sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0][0],
+      count: entry.count,
+    }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, "en"))
+    .slice(0, 20);
+  const journalMax = Math.max(1, ...journalEntries.map((entry) => entry.count));
+  journalEntries.forEach((entry) => { entry.maximum = journalMax; });
+  const journalTotal = journals.size;
   const methodMax = Math.max(1, ...methodEntries.map((entry) => entry.count));
   const authorMax = Math.max(1, ...authorEntries.map((entry) => entry.count));
   const additiveMax = Math.max(1, ...additiveEntries.map((entry) => entry.count));
@@ -1276,6 +1302,7 @@ function literatureStats(items, matched) {
       <div class="lit-freq"><h4>方法 / 策略 <span>${methodEntries.length} 类</span></h4><div class="lit-freq-list">${methodEntries.length ? methodEntries.map((entry) => litFreqRow(entry, "method", state.litMethods.includes(entry.key), methodDisabled.has(entry.key))).join("") : `<p class="freq-empty">暂无</p>`}</div></div>
       <div class="lit-freq"><h4>通讯作者 <span>${authors.size} 位</span></h4><div class="lit-freq-list">${authorEntries.length ? authorEntries.map((entry) => litFreqRow(entry, "author", state.litAuthors.includes(entry.key), authorDisabled.has(entry.key))).join("") : `<p class="freq-empty">暂无</p>`}</div></div>
       ${additiveEntries.length ? `<div class="lit-freq"><h4>添加剂 / 钝化分子 <span>${additives.size} 种</span></h4><div class="lit-freq-list">${additiveEntries.map((entry) => litFreqRow(entry, "additive", state.litAdditives.includes(entry.key), additiveDisabled.has(entry.key))).join("")}</div></div>` : ""}
+      ${journalEntries.length ? `<div class="lit-freq"><h4>期刊 <span>${journalTotal} 种</span></h4><div class="lit-freq-list">${journalEntries.map((entry) => litFreqStatic(entry)).join("")}</div></div>` : ""}
     </div>
     <p class="freq-hint">${icon("check")}点「+」加入条件，再点一次取消；灰掉的条目在当前条件下没有结果。</p>
   </details>`;
@@ -1523,6 +1550,9 @@ function openIdeaImage(button) {
   localizeModal();
 }
 
+const characterizationVideoPage = "/workshop/daily-videos.html";
+const characterizationVideoTitle = "表征科普视频";
+
 function openWorkshop(url, title) {
   const overlay = document.getElementById("workshop-overlay");
   const frame = document.getElementById("workshop-frame");
@@ -1531,12 +1561,20 @@ function openWorkshop(url, title) {
     window.location.href = url;
     return;
   }
-  if (label) label.textContent = title || "";
+  const isVideo = url === characterizationVideoPage;
+  if (label) label.textContent = isVideo ? characterizationVideoTitle : (title || "");
+  if (isVideo) {
+    frame.setAttribute("allow", "fullscreen 'self'");
+    frame.setAttribute("allowfullscreen", "");
+  } else {
+    frame.removeAttribute("allow");
+    frame.removeAttribute("allowfullscreen");
+  }
   frame.src = url;
   overlay.hidden = false;
   document.body.style.overflow = "hidden";
   // Keep the authenticated workbench as the reload target for this iframe.
-  history.pushState({ workshop: true }, "", url === "/workshop/daily-videos.html" ? window.location.href : url);
+  history.pushState({ workshop: true }, "", isVideo ? window.location.href : url);
 }
 
 async function handleDailyVideoMessage(event) {
@@ -1544,10 +1582,15 @@ async function handleDailyVideoMessage(event) {
   const overlay = document.getElementById("workshop-overlay");
   const request = event.data;
   if (event.origin !== window.location.origin || !frame || !overlay || overlay.hidden ||
-      event.source !== frame.contentWindow || frame.getAttribute("src") !== "/workshop/daily-videos.html" ||
+      event.source !== frame.contentWindow || frame.getAttribute("src") !== characterizationVideoPage ||
       !request || request.channel !== "labdesk-workshop-videos" || !Number.isSafeInteger(request.requestId)) return;
   if (request.action !== "catalog" && (request.action !== "play" || typeof request.id !== "string" ||
       !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(request.id))) return;
+  const body = { id: request.id };
+  if (request.action === "play" && (request.quality !== undefined || request.audio !== undefined)) {
+    if (![720, 1080].includes(request.quality) || !["zh", "en"].includes(request.audio)) return;
+    Object.assign(body, { quality: request.quality, audio: request.audio });
+  }
   const reply = { channel: request.channel, requestId: request.requestId };
   if (!state.token) {
     reply.error = "请先登录工作台。";
@@ -1556,13 +1599,13 @@ async function handleDailyVideoMessage(event) {
       // The frame never receives the workbench's Bearer credential.
       const response = request.action === "catalog"
         ? await api("/api/workshop/videos")
-        : await api("/api/workshop/videos/play", { method: "POST", body: JSON.stringify({ id: request.id }) });
+        : await api("/api/workshop/videos/play", { method: "POST", body: JSON.stringify(body) });
       reply.payload = await response.json();
     } catch (problem) {
-      reply.error = problem.message || "暂时无法打开日报视频。";
+      reply.error = problem.message || "暂时无法打开表征科普视频。";
     }
   }
-  if (!overlay.hidden && frame.getAttribute("src") === "/workshop/daily-videos.html") {
+  if (!overlay.hidden && frame.getAttribute("src") === characterizationVideoPage) {
     event.source.postMessage(reply, event.origin);
   }
 }
@@ -2364,6 +2407,7 @@ function literatureDialog(item = null) {
         <div class="field"><label for="literature-doi">DOI</label><input id="literature-doi" maxlength="200" value="${escapeHtml(item?.doi || "")}" placeholder="10.1002/adfm.201803130"></div>
         <div class="field"><label for="literature-journal">期刊</label><input id="literature-journal" maxlength="200" value="${escapeHtml(item?.journal || "")}" placeholder="Advanced Functional Materials"></div>
         <div class="field"><label for="literature-year">年份</label><input id="literature-year" type="number" min="1900" max="2100" value="${escapeHtml(item?.year || "")}" placeholder="2018"></div>
+        <div class="field"><label for="literature-si">SI（补充材料）</label><select id="literature-si"><option value="">未标记</option><option value="pending" ${item?.si === "pending" ? "selected" : ""}>待补充</option><option value="have" ${item?.si === "have" ? "selected" : ""}>已有</option></select><span class="field-help">只有正文、没有 SI 的标「待补充」，卡片上会显示黄色角标。</span></div>
         <div class="field"><label for="literature-bandgap">带隙 (eV)</label><input id="literature-bandgap" type="number" step="0.01" min="0" max="5" value="${escapeHtml(item?.bandgap ?? "")}" placeholder="1.75"></div>
         <div class="field"><label for="literature-fabrication">器件制备流程</label><textarea id="literature-fabrication" rows="6" placeholder="基底清洗：FTO 依次用 Hellmanex、去离子水、乙醇各超声 30 min&#10;SnO2 层：旋涂 SnO2 胶体（稀释 20 倍），150 ℃ 退火 30 min&#10;钙钛矿层：反溶剂法，转速 4000 rpm、时间 30 s，退火 100 ℃ 10 min">${escapeHtml(fabricationToText(item?.fabrication || ""))}</textarea><span class="field-help">一行一步，统一写成「步骤名称：说明」。工艺参数直接写在说明里（如「转速 4000 rpm、时间 30 s、退火 120 ℃ 10 min」），不要贴 JSON；这样每个体系的格式都一致，也便于横向比较。</span></div>
       </div>
@@ -2548,6 +2592,7 @@ async function saveLiterature(event, itemId) {
       journal: document.getElementById("literature-journal").value.trim(),
       year: document.getElementById("literature-year").value.trim(),
       bandgap: document.getElementById("literature-bandgap").value.trim(),
+      si: document.getElementById("literature-si").value,
       fabrication: textToFabrication(document.getElementById("literature-fabrication").value),
       person: localStorage.getItem("labdesk.personName") || "",
     }) });

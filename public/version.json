@@ -1,7 +1,7 @@
 {
-  "version": "1.4.17",
+  "version": "1.4.24",
   "name": "宁志军课题组工作台",
-  "releasedAt": "2026-12-01",
+  "releasedAt": "2026-12-02",
   "android": {
     "versionCode": 20,
     "versionName": "1.6.0",
