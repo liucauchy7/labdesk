@@ -1,4 +1,7 @@
-const APP_VERSION = "1.4.34";
+const APP_VERSION = "1.4.35";
+
+// 暂时关闭文献卡片上的编辑/删除入口；改回 true 即可恢复。
+const LITERATURE_EDITING = false;
 
 const state = {
   route: "forum",
@@ -1199,8 +1202,8 @@ function literatureCard(item) {
       ${item.link ? `<a class="file-chip" href="${escapeHtml(item.link)}" target="_blank" rel="noreferrer">${icon("external")}原文链接</a>` : `<span class="file-chip is-muted">${icon("file")}未附链接</span>`}
       <span class="lit-person">${escapeHtml(item.person || "组内共享")}</span>
       ${(typeof LABDESK_LANG !== "undefined" && LABDESK_LANG === "en" && !item.hasEnglishSummary) ? `<button class="subtle-link" data-translate-lit="${escapeHtml(item.id)}">翻译为英文</button>` : ""}
-      <button class="subtle-link" data-action="edit-literature" data-id="${escapeHtml(item.id)}">${icon("check")}编辑</button>
-      <button class="subtle-link danger" data-action="delete-literature" data-id="${escapeHtml(item.id)}">删除</button>
+      ${LITERATURE_EDITING ? `<button class="subtle-link" data-action="edit-literature" data-id="${escapeHtml(item.id)}">${icon("check")}编辑</button>
+      <button class="subtle-link danger" data-action="delete-literature" data-id="${escapeHtml(item.id)}">删除</button>` : ""}
     </div>
   </article>`;
 }
