@@ -964,9 +964,17 @@ def normalize_literature_result(fields):
     blob = " ".join(str(fields.get(key, "")) for key in ("title", "study_object", "summary", "keywords"))
     if system not in SYSTEM_NAMES:
         system = ""
-    if re.search(r"Sn[- ]?Pb|锡铅", blob, re.IGNORECASE):
-        system = "sn-pb"
-    elif system == "pb-gap" and re.search(r"Sn[- ]only|纯锡|Sn-?based", blob, re.IGNORECASE):
+    title_blob = " ".join(str(fields.get(key, "")) for key in ("title", "study_object"))
+    if system in ("", "other"):
+        if re.search(r"Sn[- ]?Pb|锡铅", title_blob, re.IGNORECASE):
+            system = "sn-pb"
+        elif re.search(r"MASn|FASn|lead[- ]free|无铅|Sn[- ]?only|纯锡|Sn-?based", title_blob, re.IGNORECASE):
+            system = "sn-only"
+    elif system == "pb-gap" and re.search(r"Sn[- ]only|纯锡|Sn-?based|MASn|FASn", title_blob, re.IGNORECASE):
+        system = "sn-only"
+    elif system == "sn-pb" and re.search(r"lead[- ]free|无铅", title_blob, re.IGNORECASE) \
+            and not re.search(r"Sn[- ]?Pb|tin[- ]lead|锡铅", title_blob, re.IGNORECASE) \
+            and not re.search(r"Sn\s*x\s*Pb|Pb\s*1\s*-\s*x|MASn\s*x\s*Pb", title_blob, re.IGNORECASE):
         system = "sn-only"
     raw_fabrication = fields.get("fabrication")
     if isinstance(raw_fabrication, list):
