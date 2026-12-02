@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.28";
+const APP_VERSION = "1.4.29";
 
 const state = {
   route: "overview",
@@ -37,6 +37,9 @@ const state = {
   pendingImages: [],
   litPage: 30,
   litSort: "recent",
+  litScope: ["meta", "summary", "sop"],
+  litTextLoaded: false,
+  litTextRequest: null,
   etag: "",
   litSearchFocus: false,
   litMatchAll: false,
@@ -1178,9 +1181,9 @@ function literatureCard(item) {
   const wantSummary = !summary && !detail && (isEnglish ? item.hasEnglishSummary : item.hasSummary);
   const open = (state.litExpandAll || (state.litOpen && state.litOpen.has(item.id))) ? " open" : "";
   const fabBlock = steps.length
-    ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}器件制备流程（${steps.length} 步）</summary><ol class="lit-step-list">${steps.map((step) => `<li>${stepMarkup(step)}</li>`).join("")}</ol></details>`
+    ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}SOP（${steps.length} 步）</summary><ol class="lit-step-list">${steps.map((step) => `<li>${stepMarkup(step)}</li>`).join("")}</ol></details>`
     : wantFab
-      ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}器件制备流程</summary><p class="lit-detail-text is-empty">展开后加载…</p></details>`
+      ? `<details class="lit-details"${open} data-lit-open="${escapeHtml(item.id)}"><summary>${icon("tool")}SOP</summary><p class="lit-detail-text is-empty">展开后加载…</p></details>`
       : "";
   return `<article class="section-card lit-card" data-literature-id="${escapeHtml(item.id)}">
     <div class="lit-head"><span class="system-badge">${escapeHtml(systemName(item.system))}</span>${item.si === "pending" ? `<span class="lit-si-badge" title="这篇没有 SI 附件，结果部分只能依赖正文">SI 待补充</span>` : ""}<span class="lit-date">${formatDate(item.updatedAt || item.createdAt)}</span></div>
@@ -1252,24 +1255,35 @@ function litFreqStatic(entry) {
 
 function literatureStats(items, matched) {
   if (!items.length) return "";
-  const systems = new Set();
+  const pool = (overrides = {}) => filterLiterature(
+    items,
+    overrides.methods ?? state.litMethods,
+    overrides.authors ?? state.litAuthors,
+    state.litMatchAll,
+    overrides.additives ?? state.litAdditives,
+    overrides.journals ?? state.litJournals,
+  );
+  const methodPool = pool({ methods: [] });
+  const authorPool = pool({ authors: [] });
+  const additivePool = pool({ additives: [] });
+  const journalPool = pool({ journals: [] });
+
+  const systems = new Set(items.map((item) => item.system));
   const methods = new Map();
+  methodPool.forEach((item) => litMethods(item).forEach((name) => methods.set(name, (methods.get(name) || 0) + 1)));
   const authors = new Map();
+  authorPool.forEach((item) => litAuthors(item).forEach((name) => authors.set(name, (authors.get(name) || 0) + 1)));
   const additives = new Map();
+  additivePool.forEach((item) => litAdditives(item).forEach((name) => additives.set(name, (additives.get(name) || 0) + 1)));
   const journals = new Map();
-  items.forEach((item) => {
-    systems.add(item.system);
-    litMethods(item).forEach((name) => methods.set(name, (methods.get(name) || 0) + 1));
-    litAuthors(item).forEach((name) => authors.set(name, (authors.get(name) || 0) + 1));
-    litAdditives(item).forEach((name) => additives.set(name, (additives.get(name) || 0) + 1));
+  journalPool.forEach((item) => {
     const journal = String(item.journal || "").trim();
-    if (journal) {
-      const key = journal.toLowerCase();
-      const entry = journals.get(key) || { label: journal, count: 0, variants: new Map() };
-      entry.count += 1;
-      entry.variants.set(journal, (entry.variants.get(journal) || 0) + 1);
-      journals.set(key, entry);
-    }
+    if (!journal) return;
+    const key = journal.toLowerCase();
+    const entry = journals.get(key) || { label: journal, count: 0, variants: new Map() };
+    entry.count += 1;
+    entry.variants.set(journal, (entry.variants.get(journal) || 0) + 1);
+    journals.set(key, entry);
   });
   const ranked = (map, count) => [...map.entries()]
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
@@ -1297,22 +1311,10 @@ function literatureStats(items, matched) {
   authorEntries.forEach((entry) => { entry.maximum = authorMax; });
   additiveEntries.forEach((entry) => { entry.maximum = additiveMax; });
 
-  const methodDisabled = new Set(methodEntries
-    .filter((entry) => !state.litMethods.includes(entry.key)
-      && filterLiterature(items, [...state.litMethods, entry.key], state.litAuthors, state.litMatchAll, state.litAdditives, state.litJournals).length === 0)
-    .map((entry) => entry.key));
-  const authorDisabled = new Set(authorEntries
-    .filter((entry) => !state.litAuthors.includes(entry.key)
-      && filterLiterature(items, state.litMethods, [...state.litAuthors, entry.key], state.litMatchAll, state.litAdditives, state.litJournals).length === 0)
-    .map((entry) => entry.key));
-  const additiveDisabled = new Set(additiveEntries
-    .filter((entry) => !state.litAdditives.includes(entry.key)
-      && filterLiterature(items, state.litMethods, state.litAuthors, state.litMatchAll, [...state.litAdditives, entry.key], state.litJournals).length === 0)
-    .map((entry) => entry.key));
-  const journalDisabled = new Set(journalEntries
-    .filter((entry) => !state.litJournals.includes(entry.key)
-      && filterLiterature(items, state.litMethods, state.litAuthors, state.litMatchAll, state.litAdditives, [...state.litJournals, entry.key]).length === 0)
-    .map((entry) => entry.key));
+  const methodDisabled = new Set();
+  const authorDisabled = new Set();
+  const additiveDisabled = new Set();
+  const journalDisabled = new Set();
 
   const chips = [
     ...state.litMethods.map((name) => `<button type="button" class="lit-chip" data-lit-method="${escapeHtml(name)}">${escapeHtml(name)} ${icon("close")}</button>`),
@@ -1400,12 +1402,46 @@ function literatureTime(item) {
   return Number.isFinite(time) ? time : 0;
 }
 
+function literatureYear(item) {
+  const year = Number(item.year);
+  if (Number.isInteger(year) && year > 1800) return year;
+  const match = /(19|20)\d{2}/.exec(String(item.publishDate || item.date || item.updatedAt || ""));
+  return match ? Number(match[0]) : 0;
+}
+
 function sortLiterature(items) {
   const sorted = [...items];
-  if (state.litSort === "oldest") sorted.sort((a, b) => literatureTime(a) - literatureTime(b));
+  if (state.litSort === "oldest") sorted.sort((a, b) => literatureYear(a) - literatureYear(b) || literatureTime(a) - literatureTime(b));
   else if (state.litSort === "title") sorted.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "zh-CN"));
-  else sorted.sort((a, b) => literatureTime(b) - literatureTime(a));
+  else sorted.sort((a, b) => literatureYear(b) - literatureYear(a) || literatureTime(b) - literatureTime(a));
   return sorted;
+}
+
+function literatureSearchBlob(item, scope) {
+  const parts = [];
+  if (scope.includes("meta")) parts.push(item.title, item.journal, item.doi, item.study_object, item.methods, item.corresponding, (item.keywords || []).join(" "));
+  if (scope.includes("summary")) parts.push(item.summary || "");
+  if (scope.includes("sop")) parts.push(item.fabrication || "");
+  return parts.join(" ").toLowerCase();
+}
+
+async function ensureLiteratureText() {
+  if (state.litTextLoaded) return;
+  if (state.litTextRequest) return state.litTextRequest;
+  state.litTextRequest = api("/api/literature?text=1")
+    .then((response) => response.json())
+    .then((payload) => {
+      const byId = new Map((payload.literature || []).map((entry) => [entry.id, entry]));
+      (state.data?.literature || []).forEach((item) => {
+        const full = byId.get(item.id);
+        if (!full) return;
+        item.summary = full.summary || "";
+        item.fabrication = full.fabrication || "";
+      });
+      state.litTextLoaded = true;
+    })
+    .finally(() => { state.litTextRequest = null; });
+  return state.litTextRequest;
 }
 
 function renderCollab() {
@@ -1426,10 +1462,13 @@ function renderCollab() {
     .filter((item) => filter === "all" || item.system === filter)
     .sort((a, b) => (Number(b.year) || 0) - (Number(a.year) || 0));
   const query = (state.litQuery || "").trim().toLowerCase();
-  const searched = query ? scoped.filter((item) => [
-    item.title, item.summary, item.journal, item.doi, item.study_object,
-    item.methods, item.corresponding, (item.keywords || []).join(" "),
-  ].join(" ").toLowerCase().includes(query)) : scoped;
+  const scope = Array.isArray(state.litScope) && state.litScope.length ? state.litScope : ["meta"];
+  if (query && !state.litTextLoaded && (scope.includes("summary") || scope.includes("sop"))) {
+    ensureLiteratureText()
+      .then(() => { if (state.route === "collab" && state.token) render(); })
+      .catch(() => {});
+  }
+  const searched = query ? scoped.filter((item) => literatureSearchBlob(item, scope).includes(query)) : scoped;
   const literature = sortLiterature(filterLiterature(searched, state.litMethods, state.litAuthors, state.litMatchAll, state.litAdditives, state.litJournals));
   const labRecords = (state.data?.labRecords || []).filter((item) => filter === "all" || item.system === filter);
   const filters = [{ id: "all", name: "全部方向" }, ...(state.data?.systems || [])];
@@ -1441,7 +1480,7 @@ function renderCollab() {
       <button class="collab-tab ${tab === "lab" ? "is-active" : ""}" data-collab-tab="lab" role="tab">${icon("spark")}实验室进展协作平台<span>${(state.data?.labRecords || []).length}</span></button>
     </div>
     <div class="filter-bar"><div class="filter-options">${filters.map((item) => `<button class="filter-button ${filter === item.id ? "is-active" : ""}" data-system-filter="${item.id}">${escapeHtml(item.name)}</button>`).join("")}</div><span class="filter-spacer"></span><span class="muted-count">${tab === "literature" ? (tagFiltered ? `${literature.length} / ${scoped.length} 条文献分析` : `${literature.length} 条文献分析`) : `${labRecords.length} 条实验进展`}</span></div>
-    ${tab === "literature" ? `<div class="lit-search-bar"><input id="lit-search" class="lit-search" type="search" value="${escapeHtml(state.litQuery)}" placeholder="搜索标题、方法、通讯作者、添加剂或关键词" autocomplete="off">${state.litQuery ? `<button type="button" class="subtle-link" data-clear-lit-search>清除</button>` : ""}<label class="lit-sort"><span>排序</span><select id="lit-sort"><option value="recent" ${state.litSort === "recent" ? "selected" : ""}>最近更新</option><option value="oldest" ${state.litSort === "oldest" ? "selected" : ""}>最早更新</option><option value="title" ${state.litSort === "title" ? "selected" : ""}>标题</option></select></label></div>` : ""}
+    ${tab === "literature" ? `<div class="lit-search-bar"><input id="lit-search" class="lit-search" type="search" value="${escapeHtml(state.litQuery)}" placeholder="搜索标题、方法、通讯作者、添加剂或关键词" autocomplete="off">${state.litQuery ? `<button type="button" class="subtle-link" data-clear-lit-search>清除</button>` : ""}<div class="lit-scope" role="group" aria-label="搜索范围">${[["meta", "标题/作者"], ["summary", "分析结论"], ["sop", "SOP"]].map(([key, label]) => `<label><input type="checkbox" data-lit-scope="${key}" ${state.litScope.includes(key) ? "checked" : ""}>${label}</label>`).join("")}</div><label class="lit-sort"><span>排序</span><select id="lit-sort"><option value="recent" ${state.litSort === "recent" ? "selected" : ""}>最新发表</option><option value="oldest" ${state.litSort === "oldest" ? "selected" : ""}>最早发表</option><option value="title" ${state.litSort === "title" ? "selected" : ""}>标题</option></select></label></div>` : ""}
     ${tab === "literature" ? literatureStats(scoped, literature) : ""}
     ${tab === "literature" && literature.length ? `<div class="lit-toolbar"><span></span><button type="button" class="subtle-link" data-action="toggle-lit-details">${icon("book")}${state.litExpandAll ? "全部收起" : "全部展开"}</button></div>` : ""}
     ${tab === "literature"
@@ -2481,7 +2520,7 @@ function literatureDialog(item = null) {
         <div class="field"><label for="literature-year">年份</label><input id="literature-year" type="number" min="1900" max="2100" value="${escapeHtml(item?.year || "")}" placeholder="2018"></div>
         <div class="field"><label for="literature-si">SI（补充材料）</label><select id="literature-si"><option value="">未标记</option><option value="pending" ${item?.si === "pending" ? "selected" : ""}>待补充</option><option value="have" ${item?.si === "have" ? "selected" : ""}>已有</option></select><span class="field-help">只有正文、没有 SI 的标「待补充」，卡片上会显示黄色角标。</span></div>
         <div class="field"><label for="literature-bandgap">带隙 (eV)</label><input id="literature-bandgap" type="number" step="0.01" min="0" max="5" value="${escapeHtml(item?.bandgap ?? "")}" placeholder="1.75"></div>
-        <div class="field"><label for="literature-fabrication">器件制备流程</label><textarea id="literature-fabrication" rows="6" placeholder="基底清洗：FTO 依次用 Hellmanex、去离子水、乙醇各超声 30 min&#10;SnO2 层：旋涂 SnO2 胶体（稀释 20 倍），150 ℃ 退火 30 min&#10;钙钛矿层：反溶剂法，转速 4000 rpm、时间 30 s，退火 100 ℃ 10 min">${escapeHtml(fabricationToText(item?.fabrication || ""))}</textarea><span class="field-help">一行一步，统一写成「步骤名称：说明」。工艺参数直接写在说明里（如「转速 4000 rpm、时间 30 s、退火 120 ℃ 10 min」），不要贴 JSON；这样每个体系的格式都一致，也便于横向比较。</span></div>
+        <div class="field"><label for="literature-fabrication">SOP（器件制备流程）</label><textarea id="literature-fabrication" rows="6" placeholder="基底清洗：FTO 依次用 Hellmanex、去离子水、乙醇各超声 30 min&#10;SnO2 层：旋涂 SnO2 胶体（稀释 20 倍），150 ℃ 退火 30 min&#10;钙钛矿层：反溶剂法，转速 4000 rpm、时间 30 s，退火 100 ℃ 10 min">${escapeHtml(fabricationToText(item?.fabrication || ""))}</textarea><span class="field-help">一行一步，统一写成「步骤名称：说明」。工艺参数直接写在说明里（如「转速 4000 rpm、时间 30 s、退火 120 ℃ 10 min」），不要贴 JSON；这样每个体系的格式都一致，也便于横向比较。</span></div>
       </div>
     </details>
     <div class="field"><label for="literature-keywords">关键词</label><input id="literature-keywords" maxlength="200" value="${escapeHtml((item?.keywords || []).join("、"))}" placeholder="钝化、开压、锡铅"><span class="field-help">用顿号或逗号分隔；这些词会进入首页词条热度。</span></div>
@@ -3486,6 +3525,15 @@ document.addEventListener("change", (event) => {
   }
   if (event.target.id === "lit-sort") {
     state.litSort = event.target.value;
+    state.litPage = 30;
+    render();
+  }
+  const scopeBox = event.target.closest("[data-lit-scope]");
+  if (scopeBox) {
+    const key = scopeBox.dataset.litScope;
+    if (scopeBox.checked) state.litScope = [...new Set([...state.litScope, key])];
+    else state.litScope = state.litScope.filter((item) => item !== key);
+    if (!state.litScope.length) state.litScope = ["meta"];
     state.litPage = 30;
     render();
   }

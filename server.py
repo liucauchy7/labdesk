@@ -1711,6 +1711,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_file(200, file_path, content_type, cache_headers)
             return
         if path == "/api/literature":
+            include_text = (parse_qs(parsed.query).get("text") or [""])[0] == "1"
             with LOCK:
                 db = read_db()
             items = []
@@ -1727,8 +1728,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 trimmed["hasEnglishSummary"] = bool(english and english.get("summary"))
                 trimmed["hasSummary"] = bool(entry.get("summary") or (chinese and chinese.get("summary")))
+                if include_text:
+                    trimmed["summary"] = entry.get("summary") or ""
+                    trimmed["fabrication"] = entry.get("fabrication") or ""
                 items.append(trimmed)
-            self.send_json(200, {"literature": items}, {"Cache-Control": "private, max-age=120"})
+            self.send_json(200, {"literature": items}, {"Cache-Control": "private, no-store" if include_text else "private, max-age=120"})
             return
         if path.startswith("/api/literature/"):
             item_id = unquote(path[len("/api/literature/"):])
