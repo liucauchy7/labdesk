@@ -1,7 +1,7 @@
-const APP_VERSION = "1.4.33";
+const APP_VERSION = "1.4.34";
 
 const state = {
-  route: "overview",
+  route: "forum",
   data: null,
   token: "",
   hygieneFilter: "全部",
