@@ -111,3 +111,19 @@ button:focus-visible, a:focus-visible { outline: solid 3px #986000; outline-offs
 .suggestion p { font-size: .85rem; line-height: 1.5; }
 .suggestion-evidence { display: block; margin-top: .15rem; color: #606060; font-size: .74rem; }
 .suggestion-meta { color: #606060; font-size: .76rem; }
+/* Dedicated watch page: the player is the page, not an overlay over the grid */
+body.watch-mode main > header,
+body.watch-mode #status,
+body.watch-mode #daily-match,
+body.watch-mode #catalog { display: none; }
+body.watch-mode { background: #fff; }
+body.watch-mode main { max-width: none; padding: 0; }
+body.watch-mode .video-modal { position: static; display: block; inset: auto; }
+body.watch-mode .video-modal-backdrop { display: none; }
+body.watch-mode .video-modal-panel { width: min(120rem, 100%); max-height: none; margin: 0 auto; padding: 1.1rem clamp(1rem, 4vw, 2.5rem) 2rem; border-radius: 0; box-shadow: none; }
+body.watch-mode .video-modal-head { position: sticky; top: 0; z-index: 3; background: #fff; padding: .3rem 0 .6rem; }
+body.watch-mode .video-modal-close { width: auto; min-width: 6.5rem; border-radius: 2rem; padding: 0 1rem; font-size: .86rem; }
+body.watch-mode .video-modal-close::before { content: "← 全部视频"; }
+body.watch-mode .video-modal-close { font-size: 0; }
+body.watch-mode .video-modal-close::before { font-size: .86rem; }
+body.watch-mode .player video { max-height: 68vh; }

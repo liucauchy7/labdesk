@@ -586,7 +586,13 @@
       const info = node("div", undefined, "related-info");
       info.append(node("strong", item.title), node("span", `${item.author} · ${item.reportDate}`), node("span", viewsLabel(item.views)));
       button.append(cover, info);
-      button.addEventListener("click", () => play(item, button, null));
+      button.addEventListener("click", () => {
+        if (direct) {
+          history.replaceState(null, "", "#" + encodeURIComponent(item.id));
+          modalTitle.textContent = item.title;
+        }
+        play(item, button, null);
+      });
       relatedList.append(button);
     });
   }
@@ -641,7 +647,15 @@
     modalActions.replaceChildren(modalStatus);
   }
 
-  modalClose.addEventListener("click", () => { const focus = active?.button; stopPlayback(); focus?.focus?.({ preventScroll: true }); });
+  modalClose.addEventListener("click", () => {
+    if (document.body.classList.contains("watch-mode")) {
+      window.location.href = window.location.pathname;
+      return;
+    }
+    const focus = active?.button;
+    stopPlayback();
+    focus?.focus?.({ preventScroll: true });
+  });
   for (const closer of document.querySelectorAll("[data-close-player]")) {
     if (closer !== modalClose) closer.addEventListener("click", () => stopPlayback());
   }
@@ -689,6 +703,7 @@
     titleStatus.textContent = `共 ${entries.length} 条表征科普视频`;
     const hashId = decodeURIComponent((window.location.hash || "").replace(/^#/, ""));
     const target = direct ? entries.find((item) => item.id === hashId) : null;
+    if (target) document.body.classList.add("watch-mode");
     if (target) {
       const element = catalog.querySelector(`[data-video-id="${target.id}"]`);
       element?.scrollIntoView({ block: "center" });
