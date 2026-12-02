@@ -1705,7 +1705,7 @@ async function handleDailyVideoMessage(event) {
       if (request.action === "poster" || request.action === "cover") {
         const suffix = request.action === "poster" ? "poster" : "cover.svg";
         const image = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/${suffix}`);
-        reply.payload = { url: await blobToDataUrl(await image.blob()) };
+        reply.payload = { blob: await image.blob() };
       } else if (request.action === "suggestions") {
         const response = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/suggestions`);
         reply.payload = await response.json();

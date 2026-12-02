@@ -424,16 +424,24 @@
   const posterQueue = [];
   let posterRunning = 0;
 
+  function applyCover(cover, url) {
+    const probe = new Image();
+    probe.onload = () => {
+      cover.style.backgroundImage = `url("${url}")`;
+      cover.parentElement?.classList.add("has-poster", "has-cover");
+    };
+    probe.src = url;
+  }
+
   function pumpPosters() {
     while (posterRunning < 3 && posterQueue.length) {
       const job = posterQueue.shift();
       posterRunning += 1;
       send("cover", job.entry.id).then((payload) => {
-        if (payload && typeof payload.url === "string") {
-          posterCache.set(job.entry.id, payload.url);
-          job.cover.style.backgroundImage = `url("${payload.url}")`;
-          job.cover.parentElement?.classList.add("has-poster", "has-cover");
-        }
+        if (!payload || !payload.blob) return;
+        const url = URL.createObjectURL(payload.blob);
+        applyCover(job.cover, url);
+        posterCache.set(job.entry.id, url);
       }).catch(() => {}).finally(() => { posterRunning -= 1; pumpPosters(); });
     }
   }
@@ -441,8 +449,7 @@
   function loadPoster(entry, cover) {
     const cached = posterCache.get(entry.id);
     if (cached) {
-      cover.style.backgroundImage = `url("${cached}")`;
-      cover.parentElement?.classList.add("has-poster", "has-cover");
+      applyCover(cover, cached);
       return;
     }
     posterQueue.push({ entry, cover });
@@ -579,9 +586,10 @@
       const cached = posterCache.get(item.id);
       if (cached) cover.style.backgroundImage = `url("${cached}")`;
       else send("cover", item.id).then((payload) => {
-        if (!payload || typeof payload.url !== "string") return;
-        posterCache.set(item.id, payload.url);
-        cover.style.backgroundImage = `url("${payload.url}")`;
+        if (!payload || !payload.blob) return;
+        const url = URL.createObjectURL(payload.blob);
+        posterCache.set(item.id, url);
+        applyCover(cover, url);
       }).catch(() => {});
       const info = node("div", undefined, "related-info");
       info.append(node("strong", item.title), node("span", `${item.author} · ${item.reportDate}`), node("span", viewsLabel(item.views)));
