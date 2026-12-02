@@ -444,6 +444,55 @@ def workshop_video_poster(video_id):
     return path
 
 
+WORKSHOP_COVER_LOCK = threading.Lock()
+
+
+def _xml_escape(value):
+    return (str(value or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;").replace("'", "&apos;"))
+
+
+def _cover_lines(title, per_line=11, max_lines=3):
+    text = str(title or "").strip()
+    lines = [text[index:index + per_line] for index in range(0, min(len(text), per_line * max_lines), per_line)]
+    if len(text) > per_line * max_lines and lines:
+        lines[-1] = lines[-1][:per_line - 1] + "…"
+    return lines
+
+
+def workshop_video_cover(video_id):
+    rows = workshop_video_catalog(video_id, include_editions=False)
+    if not rows:
+        raise FileNotFoundError
+    entry = rows[0]
+    lines = _cover_lines(entry.get("title"), 11, 3)
+    font = 64 if len(lines) <= 1 else 56 if len(lines) == 2 else 46
+    start_y = 300 - (len(lines) - 1) * font * 0.6
+    title_svg = "".join(
+        '<text x="60" y="%.1f" fill="#ffffff" font-size="%d" font-weight="700" font-family="PingFang SC, Hiragino Sans GB, Microsoft YaHei, sans-serif">%s</text>'
+        % (start_y + index * font * 1.16, font, _xml_escape(line))
+        for index, line in enumerate(lines))
+    date = _xml_escape(entry.get("reportDate"))
+    author = _xml_escape(entry.get("author"))
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 540" width="960" height="540">'
+        '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop offset="0" stop-color="#12314d"/><stop offset="0.55" stop-color="#0d1f31"/>'
+        '<stop offset="1" stop-color="#081320"/></linearGradient>'
+        '<linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">'
+        '<stop offset="0" stop-color="#4ea8de"/><stop offset="1" stop-color="#1b6ca8"/></linearGradient></defs>'
+        '<rect width="960" height="540" fill="url(#bg)"/>'
+        '<circle cx="820" cy="120" r="150" fill="#1b6ca8" opacity="0.18"/>'
+        '<circle cx="900" cy="420" r="120" fill="#4ea8de" opacity="0.12"/>'
+        '<rect x="60" y="118" width="90" height="6" rx="3" fill="url(#accent)"/>'
+        '<text x="60" y="96" fill="#8fc7ea" font-size="24" letter-spacing="3" font-family="PingFang SC, Microsoft YaHei, sans-serif">LABDESK · 表征科普</text>'
+        + title_svg
+        + '<text x="60" y="470" fill="#9db4c7" font-size="24" font-family="PingFang SC, Microsoft YaHei, sans-serif">%s · %s</text>'
+        % (author, date)
+        + '<text x="900" y="470" fill="#4ea8de" font-size="24" text-anchor="end" font-family="PingFang SC, Microsoft YaHei, sans-serif">科普动画</text>'
+        '</svg>'
+    )
+    return svg.encode("utf-8")
 def workshop_media_path(video_id):
     if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id):
         raise FileNotFoundError
@@ -1655,6 +1704,18 @@ class Handler(BaseHTTPRequestHandler):
             save_db(db)
         self.send_json(200, {"comment": comment})
 
+    def workshop_video_cover(self, video_id):
+        try:
+            body = workshop_video_cover(video_id)
+        except FileNotFoundError:
+            self.send_error(404)
+            return
+        except (OSError, RuntimeError, ValueError):
+            self.send_error(503)
+            return
+        self.send_bytes(200, body, "image/svg+xml; charset=utf-8",
+                        {"Cache-Control": "private, max-age=86400"})
+
     def workshop_video_suggestions(self, video_id):
         self.send_json(200, workshop_suggestion_snapshot(video_id))
 
@@ -1806,6 +1867,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/comments"):
             self.workshop_video_comments(path[len(WORKSHOP_VIDEO_API) + 1:-len("/comments")])
+            return
+        if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/cover.svg"):
+            self.workshop_video_cover(path[len(WORKSHOP_VIDEO_API) + 1:-len("/cover.svg")])
             return
         if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/suggestions"):
             self.workshop_video_suggestions(path[len(WORKSHOP_VIDEO_API) + 1:-len("/suggestions")])

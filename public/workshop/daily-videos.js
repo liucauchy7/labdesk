@@ -4,6 +4,7 @@
   const channel = "labdesk-workshop-videos";
   const origin = window.location.origin;
   const direct = window.parent === window;
+  const partner = direct && window.opener ? window.opener : window.parent;
   const titleStatus = document.getElementById("status");
   const catalog = document.getElementById("catalog");
   const modal = document.getElementById("video-modal");
@@ -43,13 +44,14 @@
       pending.set(requestId, { resolve, reject, timer });
       const request = { channel, requestId, action, id };
       if (extra && typeof extra === "object") Object.assign(request, extra);
-      window.parent.postMessage(request, origin);
+      if (partner !== window.parent) request.tab = true;
+      partner.postMessage(request, origin);
     });
   }
 
   window.addEventListener("message", (event) => {
     const reply = event.data;
-    if (event.origin !== origin || event.source !== window.parent || !reply || reply.channel !== channel) return;
+    if (event.origin !== origin || (event.source !== window.parent && event.source !== window.opener) || !reply || reply.channel !== channel) return;
     const waiter = pending.get(reply.requestId);
     if (!waiter) return;
     clearTimeout(waiter.timer);
@@ -426,11 +428,11 @@
     while (posterRunning < 3 && posterQueue.length) {
       const job = posterQueue.shift();
       posterRunning += 1;
-      send("poster", job.entry.id).then((payload) => {
+      send("cover", job.entry.id).then((payload) => {
         if (payload && typeof payload.url === "string") {
           posterCache.set(job.entry.id, payload.url);
           job.cover.style.backgroundImage = `url("${payload.url}")`;
-          job.cover.parentElement?.classList.add("has-poster");
+          job.cover.parentElement?.classList.add("has-poster", "has-cover");
         }
       }).catch(() => {}).finally(() => { posterRunning -= 1; pumpPosters(); });
     }
@@ -440,7 +442,7 @@
     const cached = posterCache.get(entry.id);
     if (cached) {
       cover.style.backgroundImage = `url("${cached}")`;
-      cover.parentElement?.classList.add("has-poster");
+      cover.parentElement?.classList.add("has-poster", "has-cover");
       return;
     }
     posterQueue.push({ entry, cover });
@@ -466,6 +468,7 @@
     article.tabIndex = 0;
     article.setAttribute("role", "button");
     article.__entry = entry;
+    article.dataset.videoId = entry.id;
     const thumb = node("div", undefined, "thumb");
     const cover = node("div", undefined, "cover-img");
     const coverTitle = node("span", entry.title, "cover-title");
@@ -474,7 +477,13 @@
     if (duration) thumb.append(node("span", duration, "duration"));
     const views = node("p", viewsLabel(entry.views), "video-views");
     article.append(thumb, node("h2", entry.title), node("p", `${entry.author} · ${entry.reportDate}`, "video-meta"), views);
-    const start = () => play(entry, article, views);
+    const start = () => {
+      if (!direct) {
+        (window.top || window).open(window.location.origin + window.location.pathname + "#" + encodeURIComponent(entry.id), "_blank");
+        return;
+      }
+      play(entry, article, views);
+    };
     article.addEventListener("click", start);
     article.addEventListener("keydown", (event) => {
       if (event.key === "Enter" || event.key === " ") {
@@ -569,6 +578,11 @@
       const cover = node("div", undefined, "related-thumb");
       const cached = posterCache.get(item.id);
       if (cached) cover.style.backgroundImage = `url("${cached}")`;
+      else send("cover", item.id).then((payload) => {
+        if (!payload || typeof payload.url !== "string") return;
+        posterCache.set(item.id, payload.url);
+        cover.style.backgroundImage = `url("${payload.url}")`;
+      }).catch(() => {});
       const info = node("div", undefined, "related-info");
       info.append(node("strong", item.title), node("span", `${item.author} · ${item.reportDate}`), node("span", viewsLabel(item.views)));
       button.append(cover, info);
@@ -641,7 +655,7 @@
     if (event.key === "Escape" && active?.player?.classList.contains("player-expanded")) toggleFullscreen(active).catch(() => {});
   });
   window.addEventListener("pagehide", stopPlayback);
-  if (direct) {
+  if (direct && !window.opener) {
     titleStatus.textContent = "请先登录 Labdesk，然后从「Harness 平台 → 创意工坊」打开本页。";
     return;
   }
@@ -673,5 +687,12 @@
     }
     catalog.append(fragment);
     titleStatus.textContent = `共 ${entries.length} 条表征科普视频`;
+    const hashId = decodeURIComponent((window.location.hash || "").replace(/^#/, ""));
+    const target = direct ? entries.find((item) => item.id === hashId) : null;
+    if (target) {
+      const element = catalog.querySelector(`[data-video-id="${target.id}"]`);
+      element?.scrollIntoView({ block: "center" });
+      play(target, element, element?.querySelector(".video-views") || null);
+    }
   }).catch((problem) => { titleStatus.textContent = problem.message || "暂时无法读取表征科普视频目录。"; });
 })();

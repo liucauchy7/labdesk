@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.31";
+const APP_VERSION = "1.4.32";
 
 const state = {
   route: "overview",
@@ -1676,10 +1676,13 @@ async function handleDailyVideoMessage(event) {
   const frame = document.getElementById("workshop-frame");
   const overlay = document.getElementById("workshop-overlay");
   const request = event.data;
-  if (event.origin !== window.location.origin || !frame || !overlay || overlay.hidden ||
-      event.source !== frame.contentWindow || frame.getAttribute("src") !== characterizationVideoPage ||
-      !request || request.channel !== "labdesk-workshop-videos" || !Number.isSafeInteger(request.requestId)) return;
-  const allowedActions = ["catalog", "play", "poster", "comments", "comment", "react", "suggestions"];
+  if (event.origin !== window.location.origin || !request || request.channel !== "labdesk-workshop-videos" ||
+      !Number.isSafeInteger(request.requestId)) return;
+  const fromFrame = Boolean(frame && overlay && !overlay.hidden && event.source === frame.contentWindow &&
+    frame.getAttribute("src") === characterizationVideoPage);
+  const fromTab = request.tab === true;
+  if (!fromFrame && !fromTab) return;
+  const allowedActions = ["catalog", "play", "poster", "cover", "comments", "comment", "react", "suggestions"];
   if (!allowedActions.includes(request.action)) return;
   if (request.action !== "catalog" && (typeof request.id !== "string" ||
       !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(request.id))) return;
@@ -1694,8 +1697,9 @@ async function handleDailyVideoMessage(event) {
   } else {
     try {
       // The frame never receives the workbench's Bearer credential.
-      if (request.action === "poster") {
-        const image = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/poster`);
+      if (request.action === "poster" || request.action === "cover") {
+        const suffix = request.action === "poster" ? "poster" : "cover.svg";
+        const image = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/${suffix}`);
         reply.payload = { url: await blobToDataUrl(await image.blob()) };
       } else if (request.action === "suggestions") {
         const response = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/suggestions`);
@@ -1729,7 +1733,7 @@ async function handleDailyVideoMessage(event) {
       reply.error = problem.message || "暂时无法打开表征科普视频。";
     }
   }
-  if (!overlay.hidden && frame.getAttribute("src") === characterizationVideoPage) {
+  if (fromFrame || fromTab) {
     event.source.postMessage(reply, event.origin);
   }
 }

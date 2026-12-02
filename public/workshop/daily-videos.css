@@ -21,6 +21,7 @@ header p { margin-top: .45rem; color: #606060; font-size: .92rem; }
 .thumb { position: relative; aspect-ratio: 16 / 9; border-radius: .6rem; overflow: hidden; background: linear-gradient(135deg, #24425f 0%, #16283c 55%, #0d1723 100%); }
 .cover-img { position: absolute; inset: 0; background-position: center; background-size: cover; opacity: 0; transition: opacity .25s ease; }
 .thumb.has-poster .cover-img { opacity: 1; }
+.thumb.has-cover .cover-title { display: none; }
 .thumb::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgb(4 12 20 / 18%) 24%, rgb(4 12 20 / 74%) 100%); pointer-events: none; }
 .cover-title { position: absolute; z-index: 1; inset: auto 0 0; padding: .55rem .6rem 1.55rem; color: #fff; font-size: clamp(.82rem, .95vw, 1rem); font-weight: 700; line-height: 1.32; text-shadow: 0 1px 5px rgb(0 0 0 / 55%); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .thumb .duration { position: absolute; z-index: 2; right: .35rem; bottom: .35rem; padding: .12rem .3rem; border-radius: .25rem; background: rgb(0 0 0 / 82%); color: #fff; font-size: .74rem; font-variant-numeric: tabular-nums; }
