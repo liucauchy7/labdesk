@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.24";
+const APP_VERSION = "1.4.25";
 
 const state = {
   route: "overview",
@@ -25,6 +25,7 @@ const state = {
   litMethods: [],
   litAuthors: [],
   litAdditives: [],
+  litJournals: [],
   litQuery: "",
   forumTab: "workshop",
   investArticles: null,
@@ -974,6 +975,11 @@ function litAdditives(item) {
   return ADDITIVE_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
 }
 
+function litJournals(item) {
+  const journal = String(item.journal || "").trim().toLowerCase();
+  return journal ? [journal] : [];
+}
+
 function litAuthors(item) {
   return [...new Set(String(item.corresponding || "").split(/[,，、;；]/).map((part) => part.trim()).filter(Boolean))];
 }
@@ -1189,14 +1195,14 @@ function litHit(values, picked, matchAll) {
   return matchAll ? picked.every((name) => values.includes(name)) : picked.some((name) => values.includes(name));
 }
 
-function filterLiterature(items, methods, authors, matchAll, additives = []) {
-  return items.filter((item) => litHit(litMethods(item), methods, matchAll) && litHit(litAuthors(item), authors, matchAll) && litHit(litAdditives(item), additives, matchAll));
+function filterLiterature(items, methods, authors, matchAll, additives = [], journals = []) {
+  return items.filter((item) => litHit(litMethods(item), methods, matchAll) && litHit(litAuthors(item), authors, matchAll) && litHit(litAdditives(item), additives, matchAll) && litHit(litJournals(item), journals, matchAll));
 }
 
 function litFreqRow(entry, kind, active, disabled) {
-  const attribute = kind === "method" ? "data-lit-method" : kind === "additive" ? "data-lit-additive" : "data-lit-author";
+  const attribute = kind === "method" ? "data-lit-method" : kind === "additive" ? "data-lit-additive" : kind === "journal" ? "data-lit-journal" : "data-lit-author";
   const maximum = entry.maximum || entry.count || 1;
-  return `<button type="button" class="freq-row ${active ? "is-active" : ""}${disabled ? " is-disabled" : ""}" ${attribute}="${escapeHtml(entry.key)}" aria-pressed="${active}"${disabled ? " disabled" : ""} title="${escapeHtml(`${entry.label}：${entry.count} 篇`)}">
+  return `<button type="button" class="freq-row ${kind === "journal" ? "is-journal " : ""}${active ? "is-active" : ""}${disabled ? " is-disabled" : ""}" ${attribute}="${escapeHtml(entry.key)}" aria-pressed="${active}"${disabled ? " disabled" : ""} title="${escapeHtml(`${entry.label}：${entry.count} 篇`)}">
       <span class="freq-check" aria-hidden="true">${active ? "✓" : "+"}</span>
       <span class="freq-name">${escapeHtml(entry.label)}</span>
       <span class="freq-track"><i style="width:${Math.max(6, Math.round((entry.count / maximum) * 100))}%"></i></span>
@@ -1242,9 +1248,9 @@ function literatureStats(items, matched) {
   const methodEntries = ranked(methods, 60).filter((entry) => entry.key !== "其他");
   const authorEntries = ranked(authors, 40);
   const additiveEntries = ranked(additives, 40);
-  const journalEntries = [...journals.values()]
-    .map((entry) => ({
-      key: entry.label,
+  const journalEntries = [...journals.entries()]
+    .map(([key, entry]) => ({
+      key,
       label: [...entry.variants.entries()].sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0][0],
       count: entry.count,
     }))
@@ -1253,6 +1259,7 @@ function literatureStats(items, matched) {
   const journalMax = Math.max(1, ...journalEntries.map((entry) => entry.count));
   journalEntries.forEach((entry) => { entry.maximum = journalMax; });
   const journalTotal = journals.size;
+  const journalLabels = new Map([...journals.entries()].map(([key, entry]) => [key, [...entry.variants.entries()].sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0][0]]));
   const methodMax = Math.max(1, ...methodEntries.map((entry) => entry.count));
   const authorMax = Math.max(1, ...authorEntries.map((entry) => entry.count));
   const additiveMax = Math.max(1, ...additiveEntries.map((entry) => entry.count));
@@ -1262,21 +1269,26 @@ function literatureStats(items, matched) {
 
   const methodDisabled = new Set(methodEntries
     .filter((entry) => !state.litMethods.includes(entry.key)
-      && filterLiterature(items, [...state.litMethods, entry.key], state.litAuthors, state.litMatchAll, state.litAdditives).length === 0)
+      && filterLiterature(items, [...state.litMethods, entry.key], state.litAuthors, state.litMatchAll, state.litAdditives, state.litJournals).length === 0)
     .map((entry) => entry.key));
   const authorDisabled = new Set(authorEntries
     .filter((entry) => !state.litAuthors.includes(entry.key)
-      && filterLiterature(items, state.litMethods, [...state.litAuthors, entry.key], state.litMatchAll, state.litAdditives).length === 0)
+      && filterLiterature(items, state.litMethods, [...state.litAuthors, entry.key], state.litMatchAll, state.litAdditives, state.litJournals).length === 0)
     .map((entry) => entry.key));
   const additiveDisabled = new Set(additiveEntries
     .filter((entry) => !state.litAdditives.includes(entry.key)
-      && filterLiterature(items, state.litMethods, state.litAuthors, state.litMatchAll, [...state.litAdditives, entry.key]).length === 0)
+      && filterLiterature(items, state.litMethods, state.litAuthors, state.litMatchAll, [...state.litAdditives, entry.key], state.litJournals).length === 0)
+    .map((entry) => entry.key));
+  const journalDisabled = new Set(journalEntries
+    .filter((entry) => !state.litJournals.includes(entry.key)
+      && filterLiterature(items, state.litMethods, state.litAuthors, state.litMatchAll, state.litAdditives, [...state.litJournals, entry.key]).length === 0)
     .map((entry) => entry.key));
 
   const chips = [
     ...state.litMethods.map((name) => `<button type="button" class="lit-chip" data-lit-method="${escapeHtml(name)}">${escapeHtml(name)} ${icon("close")}</button>`),
     ...state.litAuthors.map((name) => `<button type="button" class="lit-chip is-author" data-lit-author="${escapeHtml(name)}">${escapeHtml(name)} ${icon("close")}</button>`),
     ...state.litAdditives.map((name) => `<button type="button" class="lit-chip is-additive" data-lit-additive="${escapeHtml(name)}">${escapeHtml(name)} ${icon("close")}</button>`),
+    ...state.litJournals.map((name) => `<button type="button" class="lit-chip is-journal" data-lit-journal="${escapeHtml(name)}">${escapeHtml(journalLabels.get(name) || name)} ${icon("close")}</button>`),
   ];
   const selected = chips.length;
   const hitLabel = selected ? `已选 ${selected} · 命中 <strong>${matched.length}</strong> / ${items.length}` : `共 ${items.length} 篇`;
@@ -1302,7 +1314,7 @@ function literatureStats(items, matched) {
       <div class="lit-freq"><h4>方法 / 策略 <span>${methodEntries.length} 类</span></h4><div class="lit-freq-list">${methodEntries.length ? methodEntries.map((entry) => litFreqRow(entry, "method", state.litMethods.includes(entry.key), methodDisabled.has(entry.key))).join("") : `<p class="freq-empty">暂无</p>`}</div></div>
       <div class="lit-freq"><h4>通讯作者 <span>${authors.size} 位</span></h4><div class="lit-freq-list">${authorEntries.length ? authorEntries.map((entry) => litFreqRow(entry, "author", state.litAuthors.includes(entry.key), authorDisabled.has(entry.key))).join("") : `<p class="freq-empty">暂无</p>`}</div></div>
       ${additiveEntries.length ? `<div class="lit-freq"><h4>添加剂 / 钝化分子 <span>${additives.size} 种</span></h4><div class="lit-freq-list">${additiveEntries.map((entry) => litFreqRow(entry, "additive", state.litAdditives.includes(entry.key), additiveDisabled.has(entry.key))).join("")}</div></div>` : ""}
-      ${journalEntries.length ? `<div class="lit-freq"><h4>期刊 <span>${journalTotal} 种</span></h4><div class="lit-freq-list">${journalEntries.map((entry) => litFreqStatic(entry)).join("")}</div></div>` : ""}
+      ${journalEntries.length ? `<div class="lit-freq is-journal"><h4>期刊 <span>${journalTotal} 种</span></h4><div class="lit-freq-list">${journalEntries.map((entry) => litFreqRow(entry, "journal", state.litJournals.includes(entry.key), journalDisabled.has(entry.key))).join("")}</div></div>` : ""}
     </div>
     <p class="freq-hint">${icon("check")}点「+」加入条件，再点一次取消；灰掉的条目在当前条件下没有结果。</p>
   </details>`;
@@ -1374,10 +1386,10 @@ function renderCollab() {
     item.title, item.summary, item.journal, item.doi, item.study_object,
     item.methods, item.corresponding, (item.keywords || []).join(" "),
   ].join(" ").toLowerCase().includes(query)) : scoped;
-  const literature = filterLiterature(searched, state.litMethods, state.litAuthors, state.litMatchAll, state.litAdditives);
+  const literature = filterLiterature(searched, state.litMethods, state.litAuthors, state.litMatchAll, state.litAdditives, state.litJournals);
   const labRecords = (state.data?.labRecords || []).filter((item) => filter === "all" || item.system === filter);
   const filters = [{ id: "all", name: "全部方向" }, ...(state.data?.systems || [])];
-  const tagFiltered = Boolean(state.litMethods.length || state.litAuthors.length || state.litAdditives.length || query);
+  const tagFiltered = Boolean(state.litMethods.length || state.litAuthors.length || state.litAdditives.length || state.litJournals.length || query);
   const action = `<button class="button button-secondary" data-route="research">${icon("file")}PDF 资料库</button><button class="button button-primary" data-action="${tab === "literature" ? "add-literature" : "new-measure"}">${icon("plus")}${tab === "literature" ? "添加文献分析" : "记录实验进展"}</button>`;
   return `${pageHead("协作平台", "文献分析与实验室进展分开管理，都按材料方向归档", action)}
     <div class="collab-tabs" role="tablist">
@@ -3348,8 +3360,15 @@ document.addEventListener("click", (event) => {
     render();
     return;
   }
+  const journalFilter = event.target.closest("[data-lit-journal]");
+  if (journalFilter) {
+    toggleValue(state.litJournals, journalFilter.dataset.litJournal);
+    state.litPage = 30;
+    render();
+    return;
+  }
   if (event.target.closest("[data-clear-lit-search]")) { state.litQuery = ""; render(); return; }
-  if (event.target.closest("[data-clear-lit-filters]")) { state.litMethods = []; state.litAuthors = []; state.litAdditives = []; render(); return; }
+  if (event.target.closest("[data-clear-lit-filters]")) { state.litMethods = []; state.litAuthors = []; state.litAdditives = []; state.litJournals = []; render(); return; }
   const downloadLink = event.target.closest("[data-download-measure]");
   if (downloadLink) { downloadLabFile(downloadLink.dataset.downloadMeasure, downloadLink.dataset.fileIndex); return; }
   if (action === "show-report") { showReport(); return; }

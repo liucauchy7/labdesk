@@ -778,10 +778,16 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px
 .lit-freq-list::-webkit-scrollbar-thumb { background: #cfdad4; border-radius: 3px; }
 .freq-row.is-static { cursor: default; }
 .freq-row.is-static:hover { background: transparent; }
+/* Journals have long names: give the label room and let it wrap to two lines. */
+.freq-row.is-journal { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) 26px; align-items: start; }
+.freq-row.is-journal .freq-name { white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.35; word-break: break-word; }
+.freq-row.is-journal .freq-track { margin-top: 7px; }
+.freq-row.is-journal .freq-check, .freq-row.is-journal strong { margin-top: 2px; }
 @media (min-width: 900px) { .lit-freq-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (min-width: 1280px) { .lit-freq-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (min-width: 560px) and (max-width: 899px) { .lit-freq-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 559px) { .lit-freq-grid { grid-template-columns: 1fr; } }
+@media (max-width: 720px) { .freq-row.is-journal { grid-template-columns: 14px minmax(0, 1.6fr) minmax(0, 0.9fr) 24px; } }
 
 /* v0.8.7 readable fabrication parameters */
 .step-params { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
@@ -909,7 +915,7 @@ html, body { max-width: 100%; overflow-x: hidden; }
 .workshop-author { margin-left: auto; padding: 1px 8px; border-radius: 9px; background: #f1f4f2; color: var(--muted); font-size: 10px; }
 .workshop-card h3 { margin: 0; font-size: 14px; font-weight: 650; }
 .workshop-card p { margin: 0; color: #5b6862; font-size: 12px; line-height: 1.6; }
-.workshop-card > .button { align-self: flex-start; flex: none; margin-top: auto; text-decoration: none; }
+.workshop-card .button { align-self: flex-start; margin-top: 2px; text-decoration: none; }
 
 /* 回收站 */
 .trash-list { display: grid; gap: 6px; }
