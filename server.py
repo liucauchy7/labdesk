@@ -15,6 +15,7 @@ import secrets
 import socket
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -279,6 +280,7 @@ def empty_db():
         "ideas": [],
         "trash": [],
         "workshopClicks": {},
+        "videoPlays": {},
     }
 
 
@@ -298,6 +300,7 @@ def read_db():
             "ideas": value.get("ideas", []),
             "trash": value.get("trash", []),
             "workshopClicks": value.get("workshopClicks", {}) if isinstance(value.get("workshopClicks"), dict) else {},
+            "videoPlays": value.get("videoPlays", {}) if isinstance(value.get("videoPlays"), dict) else {},
         }
     except (OSError, ValueError):
         return empty_db()
@@ -400,6 +403,41 @@ def read_research():
 
 def clean_text(value, limit=500):
     return str(value or "").strip()[:limit]
+
+
+WORKSHOP_POSTER_LOCK = threading.Lock()
+
+
+def workshop_poster_path(video_id):
+    if not isinstance(video_id, str) or not WORKSHOP_VIDEO_ID.fullmatch(video_id):
+        raise FileNotFoundError
+    folder = STORAGE / "workshop-videos" / "posters"
+    path = folder / (video_id + ".png")
+    if path.resolve() != path:
+        raise FileNotFoundError
+    return path
+
+
+def workshop_video_poster(video_id):
+    """Render (and cache) a 16:9 poster from the first frame with the system Quick Look tool."""
+    path = workshop_poster_path(video_id)
+    if path.is_file() and path.stat().st_size > 0:
+        return path
+    source = workshop_media_path(video_id)
+    if not source.is_file():
+        raise FileNotFoundError
+    with WORKSHOP_POSTER_LOCK:
+        if path.is_file() and path.stat().st_size > 0:
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["qlmanage", "-t", "-s", "720", "-o", folder, str(source)],
+                           capture_output=True, timeout=90)
+            produced = Path(folder) / (source.name + ".png")
+            if not produced.is_file() or produced.stat().st_size == 0:
+                raise RuntimeError("poster generation failed")
+            produced.replace(path)
+    return path
 
 
 def workshop_media_path(video_id):
@@ -1349,6 +1387,13 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, RuntimeError, ValueError):
             self.send_json(503, {"error": "暂时无法读取表征科普视频目录。"})
             return
+        try:
+            with LOCK:
+                plays = read_db().get("videoPlays", {})
+        except Exception:
+            plays = {}
+        for row in rows:
+            row["views"] = int(plays.get(row["id"]) or 0)
         body = {"enabled": WORKSHOP_VIDEO_ENABLED, "items": rows}
         match = workshop_daily_match(rows) if rows else None
         if match is not None:
@@ -1420,7 +1465,29 @@ class Handler(BaseHTTPRequestHandler):
         cookie = (f"{cookie_name}={ticket}; Path={media_url}; Max-Age={WORKSHOP_VIDEO_TTL}; "
                   "Secure; HttpOnly; SameSite=Strict")
         response["url"] = media_url
+        try:
+            with LOCK:
+                db = read_db()
+                counter = db.setdefault("videoPlays", {})
+                counter[video_id] = int(counter.get(video_id) or 0) + 1
+                save_db(db)
+        except Exception as exc:
+            print("Cannot record video view: %s" % exc)
         self.send_json(200, response, {"Set-Cookie": cookie})
+
+    def workshop_video_poster(self, video_id):
+        if not WORKSHOP_VIDEO_ENABLED:
+            self.send_error(404)
+            return
+        try:
+            path = workshop_video_poster(video_id)
+        except FileNotFoundError:
+            self.send_error(404)
+            return
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            self.send_error(503)
+            return
+        self.send_file(200, path, "image/png", {"Cache-Control": "private, max-age=86400"})
 
     def workshop_video_stream(self, url_path, head_only=False):
         def respond(status, length=0, more=None):
@@ -1550,6 +1617,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == WORKSHOP_VIDEO_API:
             self.workshop_video_list()
+            return
+        if path.startswith(WORKSHOP_VIDEO_API + "/") and path.endswith("/poster"):
+            self.workshop_video_poster(path[len(WORKSHOP_VIDEO_API) + 1:-len("/poster")])
             return
         if path == INVESTMENT_API:
             self.investment_list()

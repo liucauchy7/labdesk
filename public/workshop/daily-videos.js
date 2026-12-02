@@ -6,6 +6,14 @@
   const direct = window.parent === window;
   const titleStatus = document.getElementById("status");
   const catalog = document.getElementById("catalog");
+  const modal = document.getElementById("video-modal");
+  const modalTitle = document.getElementById("video-modal-title");
+  const modalClose = document.querySelector(".video-modal-close");
+  const stage = document.getElementById("video-stage");
+  const modalActions = document.getElementById("video-actions");
+  const modalRefs = document.getElementById("video-refs");
+  const modalStatus = node("span", undefined, "entry-status");
+  modalStatus.setAttribute("role", "status");
   const idPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
   const doiPattern = /^https:\/\/doi\.org\/10\.[0-9]{4,9}\/[^\s<>\\?#]+$/;
   const languages = { zh: "中文", en: "English" };
@@ -204,8 +212,9 @@
       current.player.remove();
     }
     if (current.stop) current.stop.remove();
-    current.button.disabled = false;
+    if (current.button && "disabled" in current.button) current.button.disabled = false;
     current.status.textContent = "";
+    if (current.status === modalStatus) closeModal();
   }
 
   function attemptPlay(current) {
@@ -312,7 +321,7 @@
     }
   }
 
-  function mountPlayer(current, article, actions) {
+  function mountPlayer(current, stageEl, actionsEl) {
     const video = node("video");
     const player = node("div", undefined, "player");
     const options = node("div", undefined, "player-options");
@@ -343,8 +352,8 @@
     });
     options.append(fullscreen);
     player.append(video, options);
-    actions.insertBefore(stop, current.status);
-    article.append(player);
+    actionsEl.append(stop);
+    stageEl.append(player);
     updateVariantControls(current);
     applyCaptions(current, current.media.captions);
     video.addEventListener("error", () => { if (video.error) failSource(current); });
@@ -364,57 +373,140 @@
     attemptPlay(current);
   }
 
-  async function play(entry, article, actions, button, status) {
+  async function play(entry, trigger, viewsEl) {
     stopPlayback();
+    openModal(entry);
     const variants = pickVariants(entry.variants);
     const variant = selectVariant(variants, 1080, "zh");
     const subtitleLanguages = Array.isArray(entry.subtitles) ? [...new Set(entry.subtitles.filter(allowedLanguage))] : [];
-    const current = { entry, button, status, variant, variants, rate: 1, tracks: new Map(), captionLang: "off", subtitleLanguages };
+    const current = { entry, button: trigger, status: modalStatus, variant, variants, rate: 1, tracks: new Map(), captionLang: "off", subtitleLanguages, viewsEl };
     active = current;
-    button.disabled = true;
-    status.textContent = "正在取得播放权限…";
+    modalStatus.textContent = "正在取得播放权限…";
     try {
       current.media = checkedMedia(entry, variant, await send("play", entry.id, variant));
-      if (active === current) mountPlayer(current, article, actions);
+      if (active === current) {
+        mountPlayer(current, stage, modalActions);
+        if (viewsEl) {
+          entry.views = (Number(entry.views) || 0) + 1;
+          viewsEl.textContent = viewsLabel(entry.views);
+        }
+      }
     } catch (problem) {
       if (active !== current) return;
       stopPlayback();
-      status.textContent = problem.message || "暂时无法播放。";
+      modalStatus.textContent = problem.message || "暂时无法播放。";
     }
   }
 
-  function card(entry) {
-    const article = node("article");
-    article.append(node("h2", entry.title));
-    const duration = Number.isInteger(entry.durationSeconds) && entry.durationSeconds > 0
-      ? ` · ${Math.floor(entry.durationSeconds / 60)}:${String(entry.durationSeconds % 60).padStart(2, "0")}` : "";
-    article.append(node("p", `${entry.reportDate} · ${entry.author}${duration}`, "entry-meta"));
-    if (entry.description) article.append(node("p", entry.description, "entry-description"));
-    const references = Array.isArray(entry.references) ? entry.references.filter((item) =>
-      item && typeof item.label === "string" && typeof item.url === "string" && doiPattern.test(item.url)) : [];
-    if (references.length) {
-      const details = node("details", undefined, "refs");
-      const list = node("ul");
-      references.forEach(({ label, url }) => {
-        const item = node("li");
-        const link = node("a", label);
-        link.href = url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        item.append(link);
-        list.append(item);
-      });
-      details.append(node("summary", "原文链接"), list);
-      article.append(details);
-    }
-    const actions = node("div", undefined, "entry-actions");
-    const status = node("span", undefined, "entry-status");
-    status.setAttribute("role", "status");
-    const button = action("播放视频", () => play(entry, article, actions, button, status));
-    actions.append(button, status);
-    article.append(actions);
-    return { article, button };
+  function durationLabel(entry) {
+    const seconds = Number(entry.durationSeconds);
+    if (!Number.isInteger(seconds) || seconds <= 0) return "";
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
+
+  function viewsLabel(value) {
+    const views = Number(value) || 0;
+    return views > 0 ? `${views.toLocaleString("zh-CN")} 次播放` : "暂无播放";
+  }
+
+  const posterCache = new Map();
+  const posterQueue = [];
+  let posterRunning = 0;
+
+  function pumpPosters() {
+    while (posterRunning < 3 && posterQueue.length) {
+      const job = posterQueue.shift();
+      posterRunning += 1;
+      send("poster", job.entry.id).then((payload) => {
+        if (payload && typeof payload.url === "string") {
+          posterCache.set(job.entry.id, payload.url);
+          job.img.src = payload.url;
+        }
+      }).catch(() => {}).finally(() => { posterRunning -= 1; pumpPosters(); });
+    }
+  }
+
+  function loadPoster(entry, img) {
+    const cached = posterCache.get(entry.id);
+    if (cached) { img.src = cached; return; }
+    posterQueue.push({ entry, img });
+    pumpPosters();
+  }
+
+  const posterObserver = "IntersectionObserver" in window
+    ? new IntersectionObserver((entries) => {
+      for (const record of entries) {
+        if (!record.isIntersecting) continue;
+        posterObserver.unobserve(record.target);
+        if (record.target.dataset.posterLoaded === "1") continue;
+        record.target.dataset.posterLoaded = "1";
+        const img = record.target.querySelector("img");
+        const entry = record.target.__entry;
+        if (img && entry) loadPoster(entry, img);
+      }
+    }, { rootMargin: "300px" })
+    : null;
+
+  function card(entry) {
+    const article = node("article", undefined, "video-card");
+    article.tabIndex = 0;
+    article.setAttribute("role", "button");
+    article.__entry = entry;
+    const thumb = node("div", undefined, "thumb");
+    const img = node("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    thumb.append(img);
+    const duration = durationLabel(entry);
+    if (duration) thumb.append(node("span", duration, "duration"));
+    const views = node("p", viewsLabel(entry.views), "video-views");
+    article.append(thumb, node("h2", entry.title), node("p", `${entry.author} · ${entry.reportDate}`, "video-meta"), views);
+    const start = () => play(entry, article, views);
+    article.addEventListener("click", start);
+    article.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        start();
+      }
+    });
+    if (posterObserver) posterObserver.observe(article);
+    else loadPoster(entry, img);
+    return { article, img };
+  }
+
+  function openModal(entry) {
+    modalTitle.textContent = entry.title;
+    stage.replaceChildren();
+    modalActions.replaceChildren(modalStatus);
+    modalRefs.replaceChildren();
+    const links = Array.isArray(entry.references) ? entry.references.filter((item) =>
+      item && typeof item.label === "string" && typeof item.url === "string" && doiPattern.test(item.url)) : [];
+    links.slice(0, 4).forEach(({ label, url }) => {
+      const link = node("a", label);
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      modalRefs.append(link);
+    });
+    modal.hidden = false;
+    modalClose.focus({ preventScroll: true });
+  }
+
+  function closeModal() {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    stage.replaceChildren();
+    modalActions.replaceChildren(modalStatus);
+  }
+
+  modalClose.addEventListener("click", () => { const focus = active?.button; stopPlayback(); focus?.focus?.({ preventScroll: true }); });
+  for (const closer of document.querySelectorAll("[data-close-player]")) {
+    if (closer !== modalClose) closer.addEventListener("click", () => stopPlayback());
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !modal.hidden) stopPlayback();
+  });
 
   document.addEventListener("fullscreenchange", () => { if (active?.player) syncFullscreen(active); });
   document.addEventListener("webkitfullscreenchange", () => { if (active?.player) syncFullscreen(active); });
@@ -440,12 +532,12 @@
     const matchBar = document.getElementById("daily-match");
     const linkedId = /^\d{4}-\d{2}-\d{2}$/.test(dailyMatch?.reportDate) ? dailyMatch.videoId : null;
     for (const entry of entries) {
-      const { article, button } = card(entry);
+      const { article } = card(entry);
       fragment.append(article);
       if (matchBar && entry.id === linkedId && matchBar.hidden) {
         const jump = action(`今日对应（${dailyMatch.reportDate}） · ${entry.title}`, () => {
-          article.scrollIntoView({ block: "start" });
-          button.focus({ preventScroll: true });
+          article.scrollIntoView({ block: "center" });
+          article.focus({ preventScroll: true });
         });
         matchBar.append(jump);
         matchBar.hidden = false;

@@ -4,18 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>表征科普视频 · Labdesk</title>
-  <link rel="stylesheet" href="./daily-videos.css?v=3">
-  <script defer src="./daily-videos.js?v=4"></script>
+  <link rel="stylesheet" href="./daily-videos.css?v=5">
+  <script defer src="./daily-videos.js?v=6"></script>
 </head>
 <body>
   <main>
     <header>
       <h1>表征科普视频</h1>
-      <p>按日报日期倒序排列，点击后才加载视频。清晰度、字幕和语音选项以各片实际发布的版本为准。</p>
+      <p>按日报日期倒序排列，点击卡片开始播放。清晰度、字幕和语音选项以各片实际发布的版本为准。</p>
     </header>
     <p id="status" role="status">正在读取目录…</p>
     <p id="daily-match" hidden></p>
-    <div id="catalog"></div>
+    <div id="catalog" class="video-grid"></div>
   </main>
+  <div id="video-modal" class="video-modal" hidden>
+    <div class="video-modal-backdrop" data-close-player></div>
+    <section class="video-modal-panel" role="dialog" aria-modal="true" aria-labelledby="video-modal-title">
+      <div class="video-modal-head">
+        <h2 id="video-modal-title"></h2>
+        <button type="button" class="video-modal-close" data-close-player aria-label="关闭播放器">✕</button>
+      </div>
+      <div id="video-stage" class="video-stage"></div>
+      <div class="video-modal-foot">
+        <div id="video-actions" class="entry-actions"></div>
+        <p id="video-refs" class="refs"></p>
+      </div>
+    </section>
+  </div>
 </body>
 </html>

@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.26";
+const APP_VERSION = "1.4.27";
 
 const state = {
   route: "overview",
@@ -1625,7 +1625,9 @@ async function handleDailyVideoMessage(event) {
   if (event.origin !== window.location.origin || !frame || !overlay || overlay.hidden ||
       event.source !== frame.contentWindow || frame.getAttribute("src") !== characterizationVideoPage ||
       !request || request.channel !== "labdesk-workshop-videos" || !Number.isSafeInteger(request.requestId)) return;
-  if (request.action !== "catalog" && (request.action !== "play" || typeof request.id !== "string" ||
+  const allowedActions = ["catalog", "play", "poster"];
+  if (!allowedActions.includes(request.action)) return;
+  if (request.action !== "catalog" && (typeof request.id !== "string" ||
       !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(request.id))) return;
   const body = { id: request.id };
   if (request.action === "play" && (request.quality !== undefined || request.audio !== undefined)) {
@@ -1638,10 +1640,15 @@ async function handleDailyVideoMessage(event) {
   } else {
     try {
       // The frame never receives the workbench's Bearer credential.
-      const response = request.action === "catalog"
-        ? await api("/api/workshop/videos")
-        : await api("/api/workshop/videos/play", { method: "POST", body: JSON.stringify(body) });
-      reply.payload = await response.json();
+      if (request.action === "poster") {
+        const image = await api(`/api/workshop/videos/${encodeURIComponent(request.id)}/poster`);
+        reply.payload = { url: await blobToDataUrl(await image.blob()) };
+      } else {
+        const response = request.action === "catalog"
+          ? await api("/api/workshop/videos")
+          : await api("/api/workshop/videos/play", { method: "POST", body: JSON.stringify(body) });
+        reply.payload = await response.json();
+      }
     } catch (problem) {
       reply.error = problem.message || "暂时无法打开表征科普视频。";
     }
@@ -2151,6 +2158,15 @@ function blobToBase64(blob) {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ""));
     reader.onerror = () => reject(new Error("录音读取失败，请重试。"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("缩略图读取失败"));
     reader.readAsDataURL(blob);
   });
 }
