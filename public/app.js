@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.25";
+const APP_VERSION = "1.4.26";
 
 const state = {
   route: "overview",
@@ -497,6 +497,37 @@ function activityRow(record) {
   return `<div class="activity-row"><span class="activity-icon ${isCleaning && !legacyDeviceCleaning ? "green" : ""}">${icon(isCleaning && !legacyDeviceCleaning ? "broom" : "tool")}</span><div class="activity-main"><strong>${escapeHtml(title)}</strong><span>${escapeHtml(record.person)}${record.note ? ` · ${escapeHtml(record.note)}` : ""}</span></div><time class="activity-time">${formatDate(record.createdAt, true)}</time></div>`;
 }
 
+function overviewWorkshopRows() {
+  const workshop = state.data?.workshop || [];
+  if (!workshop.length) return `<div class="empty-inline">还没有工具。</div>`;
+  const clicks = state.data?.workshopClicks || {};
+  const ranked = workshop
+    .map((item, index) => ({ item, index, clicks: Number(clicks[item.id] || 0) }))
+    .sort((a, b) => b.clicks - a.clicks || a.index - b.index)
+    .slice(0, 5);
+  return ranked.map(({ item }, position) => {
+    const iconName = item.kind === "investment" ? "book" : String(item.url || "").includes("daily-videos") ? "images" : "tool";
+    const action = item.kind === "investment"
+      ? `data-open-investment="1"`
+      : `data-open-workshop="${escapeHtml(item.url)}" data-workshop-title="${escapeHtml(item.title)}"`;
+    const extra = position >= 3 ? " ov-workshop-extra" : "";
+    return `<button type="button" class="supporting-action ov-workshop-row${extra}" data-workshop-id="${escapeHtml(item.id)}" ${action}><span class="action-icon">${icon(iconName)}</span><span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.desc || "")}</small></span>${icon("arrow")}</button>`;
+  }).join("");
+}
+
+function trackWorkshopClick(id) {
+  if (!id || !state.token) return;
+  api("/api/workshop/click", { method: "POST", body: JSON.stringify({ id }) })
+    .then((response) => response.json())
+    .then((payload) => {
+      if (state.data) {
+        state.data.workshopClicks = state.data.workshopClicks || {};
+        state.data.workshopClicks[payload.id] = payload.clicks;
+      }
+    })
+    .catch(() => {});
+}
+
 function renderOverview() {
   const data = state.data;
   const hygieneCount = data.hygieneRecords.filter((record) => data.zones.some((zone) => zone.id === record.target && zone.type === "area")).length;
@@ -524,10 +555,8 @@ function renderOverview() {
           <div id="assistant-response"></div>
         </section>
         <section class="section-card section-card-pad" id="overview-workshop" aria-labelledby="overview-workshop-title">
-          <div class="card-heading"><h2 id="overview-workshop-title">创意工坊</h2></div>
-          <div class="supporting-action-list">
-            <button type="button" class="supporting-action" data-home-workshop data-open-workshop="/workshop/daily-videos.html" data-workshop-title="表征科普视频"><span class="action-icon">${icon("images")}</span><span><strong>表征科普视频</strong><small>按日报日期查看原创表征动画</small></span>${icon("arrow")}</button>
-          </div>
+          <div class="card-heading"><h2 id="overview-workshop-title">创意工坊</h2><button class="subtle-link" data-route="forum">全部 ${icon("arrow")}</button></div>
+          <div class="supporting-action-list">${overviewWorkshopRows()}</div>
         </section>
       </div>
       <div class="ov-col">
@@ -1680,8 +1709,8 @@ function renderForum() {
           <h3>${escapeHtml(item.title)}</h3>
           <p>${escapeHtml(item.desc || "")}</p>
           ${item.kind === "investment"
-            ? `<button type="button" class="button button-secondary button-compact" data-open-investment="1">打开${icon("arrow")}</button>`
-            : `<button type="button" class="button button-secondary button-compact" data-open-workshop="${escapeHtml(item.url)}" data-workshop-title="${escapeHtml(item.title)}">打开${icon("arrow")}</button>`}
+            ? `<button type="button" class="button button-secondary button-compact" data-workshop-id="${escapeHtml(item.id)}" data-open-investment="1">打开${icon("arrow")}</button>`
+            : `<button type="button" class="button button-secondary button-compact" data-workshop-id="${escapeHtml(item.id)}" data-open-workshop="${escapeHtml(item.url)}" data-workshop-title="${escapeHtml(item.title)}">打开${icon("arrow")}</button>`}
         </article>`).join("")}</div>` : `<div class="section-card empty-state compact"><span class="empty-icon">${icon("tool")}</span><strong>还没有工具</strong><p>写好的小工具可以放到创意工坊里。</p></div>`)
       : tab === "rants"
       ? (rants.length ? `<div class="rant-list">${rants.map(rantCard).join("")}</div>` : `<div class="section-card empty-state compact"><span class="empty-icon">${icon("forum")}</span><strong>还没有吐槽</strong><p>点右上角，匿名说两句。</p></div>`)
@@ -3289,12 +3318,15 @@ document.addEventListener("click", (event) => {
   if (ideaThumb) { openIdeaImage(ideaThumb); return; }
   const openWorkshopButton = event.target.closest("[data-open-workshop]");
   if (openWorkshopButton) {
+    trackWorkshopClick(openWorkshopButton.dataset.workshopId || "");
     openWorkshop(openWorkshopButton.dataset.openWorkshop, openWorkshopButton.dataset.workshopTitle);
     return;
   }
   const forumTab = event.target.closest("[data-forum-tab]");
   if (forumTab) { state.forumTab = forumTab.dataset.forumTab; render(); return; }
-  if (event.target.closest("[data-open-investment]")) {
+  const openInvestment = event.target.closest("[data-open-investment]");
+  if (openInvestment) {
+    trackWorkshopClick(openInvestment.dataset.workshopId || "");
     state.route = "investment";
     state.investId = "";
     state.investArticle = null;

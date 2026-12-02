@@ -788,6 +788,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 3px
 @media (min-width: 560px) and (max-width: 899px) { .lit-freq-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 559px) { .lit-freq-grid { grid-template-columns: 1fr; } }
 @media (max-width: 720px) { .freq-row.is-journal { grid-template-columns: 14px minmax(0, 1.6fr) minmax(0, 0.9fr) 24px; } }
+@media (max-width: 720px) { .ov-workshop-extra { display: none; } }
 
 /* v0.8.7 readable fabrication parameters */
 .step-params { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }

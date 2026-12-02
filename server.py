@@ -76,6 +76,9 @@ LLM_API_KEY = ""
 LLM_FALLBACK_BASE_URL = ""
 LLM_FALLBACK_MODEL = ""
 LLM_FALLBACK_API_KEY = ""
+LIT_BASE_URL = ""
+LIT_MODEL = ""
+LIT_API_KEY = ""
 
 ZONES_FILE = Path(os.environ.get("LAB_ZONES_FILE", "")).expanduser() if os.environ.get("LAB_ZONES_FILE") else Path(__file__).resolve().parent / "zones.local.json"
 
@@ -275,6 +278,7 @@ def empty_db():
         "dutyRoster": [],
         "ideas": [],
         "trash": [],
+        "workshopClicks": {},
     }
 
 
@@ -293,6 +297,7 @@ def read_db():
             "dutyRoster": value.get("dutyRoster", []),
             "ideas": value.get("ideas", []),
             "trash": value.get("trash", []),
+            "workshopClicks": value.get("workshopClicks", {}) if isinstance(value.get("workshopClicks"), dict) else {},
         }
     except (OSError, ValueError):
         return empty_db()
@@ -782,7 +787,11 @@ def _llm_request(base_url, model, api_key, messages, max_tokens, timeout):
         request_data["options"] = {"num_predict": max_tokens, "temperature": 0.2}
     else:
         request_data.update({"max_tokens": max_tokens, "temperature": 0.2})
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+    }
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
     request = urllib.request.Request(endpoint, data=json.dumps(request_data).encode("utf-8"), headers=headers, method="POST")
@@ -1570,6 +1579,7 @@ class Handler(BaseHTTPRequestHandler):
                 "trash": db.get("trash", []),
                 "systems": SYSTEMS,
                 "workshop": WORKSHOP,
+                "workshopClicks": db.get("workshopClicks", {}),
                 "duty": current_duty(db),
                 "topics": aggregate_topics(db),
                 "research": read_research(),
@@ -1874,6 +1884,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.purge_trash(body)
             elif path == "/api/ideas/done":
                 self.mark_idea_done(body)
+            elif path == "/api/workshop/click":
+                self.record_workshop_click(body)
             elif path == "/api/transcribe":
                 self.transcribe_audio(body)
             else:
@@ -2423,7 +2435,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def analyze_literature_text(self, body):
         """Analyze plain text (already extracted from a PDF) without uploading the file."""
-        if not LLM_BASE_URL or not LLM_MODEL:
+        provider = (LIT_BASE_URL, LIT_MODEL, LIT_API_KEY, 200) if (LIT_BASE_URL and LIT_MODEL) else None
+        if provider is None and (not LLM_BASE_URL or not LLM_MODEL):
             self.send_json(503, {"error": "模型还没有配置，无法自动分析。"})
             return
         text = clean_text(body.get("text"), 30000)
@@ -2436,11 +2449,12 @@ class Handler(BaseHTTPRequestHandler):
         fields = None
         last_error = ""
         for snippet in (text[:16000], text[:9000], text[:5000]):
+            messages = [system_message, {"role": "user", "content": literature_prompt(snippet, language)}]
             try:
-                answer = llm_complete(
-                    [system_message, {"role": "user", "content": literature_prompt(snippet, language)}],
-                    max_tokens=2500, timeout=150, prefer="primary",
-                )
+                if provider:
+                    answer = _llm_request(provider[0], provider[1], provider[2], messages, 2500, provider[3])
+                else:
+                    answer = llm_complete(messages, max_tokens=2500, timeout=150, prefer="primary")
             except Exception as exc:
                 last_error = str(exc)
                 continue
@@ -2673,6 +2687,17 @@ class Handler(BaseHTTPRequestHandler):
             save_db(db)
         self.send_json(200, {"idea": idea_view(idea)})
 
+    def record_workshop_click(self, body):
+        workshop_id = clean_text(body.get("id"), 64)
+        if not any(item["id"] == workshop_id for item in WORKSHOP):
+            raise ValueError("未知的创意工坊板块。")
+        with LOCK:
+            db = read_db()
+            clicks = db.setdefault("workshopClicks", {})
+            clicks[workshop_id] = int(clicks.get(workshop_id) or 0) + 1
+            save_db(db)
+        self.send_json(200, {"id": workshop_id, "clicks": clicks[workshop_id]})
+
     def mark_idea_done(self, body):
         idea_id = clean_text(body.get("id"), 64)
         with LOCK:
@@ -2853,6 +2878,17 @@ def main():
     LLM_FALLBACK_BASE_URL = os.environ.get("LAB_LLM_FALLBACK_BASE_URL", "").strip()
     LLM_FALLBACK_MODEL = os.environ.get("LAB_LLM_FALLBACK_MODEL", "").strip()
     LLM_FALLBACK_API_KEY = os.environ.get("LAB_LLM_FALLBACK_API_KEY", "").strip()
+    global LIT_BASE_URL, LIT_MODEL, LIT_API_KEY
+    LIT_BASE_URL = os.environ.get("LAB_LIT_LLM_BASE_URL", "").strip()
+    LIT_MODEL = os.environ.get("LAB_LIT_LLM_MODEL", "").strip()
+    LIT_API_KEY = os.environ.get("LAB_LIT_LLM_API_KEY", "").strip()
+    if not LIT_API_KEY:
+        lit_key_path = os.environ.get("LAB_LIT_LLM_API_KEY_FILE", "").strip()
+        if lit_key_path:
+            try:
+                LIT_API_KEY = Path(lit_key_path).expanduser().read_text(encoding="utf-8").strip()
+            except OSError:
+                LIT_API_KEY = ""
     server = LabHTTPServer((args.host, args.port), Handler)
     print("Lab workspace is listening on %s:%s" % (args.host, args.port))
     print("Open locally: http://127.0.0.1:%s" % args.port)
