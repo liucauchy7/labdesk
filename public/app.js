@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.35";
+const APP_VERSION = "1.4.37";
 
 // 暂时关闭文献卡片上的编辑/删除入口；改回 true 即可恢复。
 const LITERATURE_EDITING = false;
@@ -1485,7 +1485,7 @@ function renderCollab() {
       <button class="collab-tab ${tab === "lab" ? "is-active" : ""}" data-collab-tab="lab" role="tab">${icon("spark")}实验室进展协作平台<span>${(state.data?.labRecords || []).length}</span></button>
     </div>
     <div class="filter-bar"><div class="filter-options">${filters.map((item) => `<button class="filter-button ${filter === item.id ? "is-active" : ""}" data-system-filter="${item.id}">${escapeHtml(item.name)}</button>`).join("")}</div><span class="filter-spacer"></span><span class="muted-count">${tab === "literature" ? (tagFiltered ? `${literature.length} / ${scoped.length} 条文献分析` : `${literature.length} 条文献分析`) : `${labRecords.length} 条实验进展`}</span></div>
-    ${tab === "literature" ? `<div class="lit-search-bar"><input id="lit-search" class="lit-search" type="search" value="${escapeHtml(state.litQuery)}" placeholder="搜索标题、方法、通讯作者、添加剂或关键词" autocomplete="off">${state.litQuery ? `<button type="button" class="subtle-link" data-clear-lit-search>清除</button>` : ""}<div class="lit-scope" role="group" aria-label="搜索范围">${[["meta", "标题/作者"], ["summary", "分析结论"], ["sop", "SOP"]].map(([key, label]) => `<label><input type="checkbox" data-lit-scope="${key}" ${state.litScope.includes(key) ? "checked" : ""}>${label}</label>`).join("")}</div><label class="lit-sort"><span>排序</span><select id="lit-sort"><option value="recent" ${state.litSort === "recent" ? "selected" : ""}>最新发表</option><option value="oldest" ${state.litSort === "oldest" ? "selected" : ""}>最早发表</option><option value="title" ${state.litSort === "title" ? "selected" : ""}>标题</option></select></label></div>` : ""}
+    ${tab === "literature" ? `<div class="lit-search-bar"><input id="lit-search" class="lit-search" type="text" inputmode="search" value="${escapeHtml(state.litQuery)}" placeholder="搜索标题、方法、通讯作者、添加剂或关键词" autocomplete="off">${state.litQuery ? `<button type="button" class="subtle-link" data-clear-lit-search>清除</button>` : ""}<div class="lit-scope" role="group" aria-label="搜索范围">${[["meta", "标题/作者"], ["summary", "分析结论"], ["sop", "SOP"]].map(([key, label]) => `<label><input type="checkbox" data-lit-scope="${key}" ${state.litScope.includes(key) ? "checked" : ""}>${label}</label>`).join("")}</div><label class="lit-sort"><span>排序</span><select id="lit-sort"><option value="recent" ${state.litSort === "recent" ? "selected" : ""}>最新发表</option><option value="oldest" ${state.litSort === "oldest" ? "selected" : ""}>最早发表</option><option value="title" ${state.litSort === "title" ? "selected" : ""}>标题</option></select></label></div>` : ""}
     ${tab === "literature" ? literatureStats(searched, literature) : ""}
     ${tab === "literature" && literature.length ? `<div class="lit-toolbar"><span></span><button type="button" class="subtle-link" data-action="toggle-lit-details">${icon("book")}${state.litExpandAll ? "全部收起" : "全部展开"}</button></div>` : ""}
     ${tab === "literature"
@@ -3543,15 +3543,35 @@ document.addEventListener("toggle", (event) => {
 }, true);
 
 let litSearchTimer = 0;
-document.addEventListener("input", (event) => {
-  if (event.target.id !== "lit-search") return;
-  state.litQuery = event.target.value;
+let litComposing = false;
+
+function scheduleLitSearch() {
   state.litPage = 30;
   clearTimeout(litSearchTimer);
   litSearchTimer = setTimeout(() => {
+    if (litComposing) return;
     state.litSearchFocus = true;
     render();
-  }, 220);
+  }, 420);
+}
+
+document.addEventListener("compositionstart", (event) => {
+  if (event.target.id === "lit-search") litComposing = true;
+}, true);
+
+document.addEventListener("compositionend", (event) => {
+  if (event.target.id !== "lit-search") return;
+  litComposing = false;
+  state.litQuery = event.target.value;
+  scheduleLitSearch();
+});
+
+document.addEventListener("input", (event) => {
+  if (event.target.id !== "lit-search") return;
+  // 中文输入法组词期间不要重绘，否则输入框被重建、组词被打断（会出现 ro'n'g'ji 这类残留）。
+  state.litQuery = event.target.value;
+  if (litComposing || event.isComposing) return;
+  scheduleLitSearch();
 });
 
 document.addEventListener("change", (event) => {
