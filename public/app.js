@@ -1,4 +1,4 @@
-const APP_VERSION = "1.4.37";
+const APP_VERSION = "1.4.38";
 
 // 暂时关闭文献卡片上的编辑/删除入口；改回 true 即可恢复。
 const LITERATURE_EDITING = false;
@@ -1452,7 +1452,7 @@ async function ensureLiteratureText() {
 function renderCollab() {
   const tab = state.collabTab || "literature";
   if (tab === "literature" && !state.literatureLoaded) {
-    if (!state.literatureRequest && !state.literatureFailed) {
+    if (!state.literatureFailed) {
       ensureLiterature()
         .then(() => { if (state.route === "collab") render(); })
         .catch(() => { if (state.route === "collab") render(); });
