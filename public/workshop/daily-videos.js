@@ -477,9 +477,12 @@
     article.__entry = entry;
     article.dataset.videoId = entry.id;
     const thumb = node("div", undefined, "thumb");
-    const cover = node("div", undefined, "cover-img");
-    const coverTitle = node("span", entry.title, "cover-title");
-    thumb.append(cover, coverTitle);
+    const art = node("div", undefined, "cover-art");
+    const label = node("span", "LABDESK · 表征科普", "cover-label");
+    const coverTitle = node("strong", entry.title, "cover-title");
+    const footer = node("span", `${entry.author} · ${entry.reportDate}`, "cover-footer");
+    art.append(label, coverTitle, footer);
+    thumb.append(art);
     const duration = durationLabel(entry);
     if (duration) thumb.append(node("span", duration, "duration"));
     const views = node("p", viewsLabel(entry.views), "video-views");
@@ -498,9 +501,7 @@
         start();
       }
     });
-    if (posterObserver) posterObserver.observe(article);
-    else loadPoster(entry, cover);
-    return { article, cover };
+    return { article, cover: art };
   }
 
   function openModal(entry) {
